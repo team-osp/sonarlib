@@ -1,0 +1,73 @@
+diff --git a/src/gpu/d3d12/SDL_gpu_d3d12.c b/src/gpu/d3d12/SDL_gpu_d3d12.c
+index 221a6f3..6694ad3 100644
+--- a/src/gpu/d3d12/SDL_gpu_d3d12.c
++++ b/src/gpu/d3d12/SDL_gpu_d3d12.c
+@@ -5040,6 +5040,17 @@ static void D3D12_INTERNAL_SetGPUDescriptorHeaps(D3D12CommandBuffer *commandBuff
+         commandBuffer->graphicsCommandList,
+         2,
+         heaps);
++
++    // sonarlib patch 0005: changing shader-visible descriptor heaps invalidates all bound descriptor tables.
++    commandBuffer->needVertexSamplerBind = true;
++    commandBuffer->needVertexStorageTextureBind = true;
++    commandBuffer->needVertexStorageBufferBind = true;
++    commandBuffer->needFragmentSamplerBind = true;
++    commandBuffer->needFragmentStorageTextureBind = true;
++    commandBuffer->needFragmentStorageBufferBind = true;
++    commandBuffer->needComputeSamplerBind = true;
++    commandBuffer->needComputeReadOnlyStorageTextureBind = true;
++    commandBuffer->needComputeReadOnlyStorageBufferBind = true;
+ }
+ 
+ static void D3D12_INTERNAL_WriteGPUDescriptors(
+@@ -5053,12 +5064,12 @@ static void D3D12_INTERNAL_WriteGPUDescriptors(
+     D3D12_CPU_DESCRIPTOR_HANDLE gpuHeapCpuHandle;
+ 
+     /* Descriptor overflow, acquire new heaps */
+-    if (commandBuffer->gpuDescriptorHeaps[heapType]->currentDescriptorIndex >= commandBuffer->gpuDescriptorHeaps[heapType]->maxDescriptors) {
++    heap = commandBuffer->gpuDescriptorHeaps[heapType];
++    if (resourceHandleCount > heap->maxDescriptors - heap->currentDescriptorIndex) {
+         D3D12_INTERNAL_SetGPUDescriptorHeaps(commandBuffer);
++        heap = commandBuffer->gpuDescriptorHeaps[heapType];
+     }
+ 
+-    heap = commandBuffer->gpuDescriptorHeaps[heapType];
+-
+     // FIXME: need to error on overflow
+     gpuHeapCpuHandle.ptr = heap->descriptorHeapCPUStart.ptr + (heap->currentDescriptorIndex * heap->descriptorSize);
+     gpuBaseDescriptor->ptr = heap->descriptorHeapGPUStart.ptr + (heap->currentDescriptorIndex * heap->descriptorSize);
+@@ -5088,6 +5099,34 @@ static void D3D12_INTERNAL_BindGraphicsResources(
+     /* Acquire GPU descriptor heaps if we haven't yet */
+     if (commandBuffer->gpuDescriptorHeaps[0] == NULL) {
+         D3D12_INTERNAL_SetGPUDescriptorHeaps(commandBuffer);
++    } else {
++        /* sonarlib patch 0005: pre-check so a heap swap never happens mid-draw and invalidates earlier tables */
++        Uint32 neededSamplers = 0;
++        Uint32 neededViews = 0;
++        if (commandBuffer->needVertexSamplerBind) {
++            neededSamplers += graphicsPipeline->header.num_vertex_samplers;
++            neededViews += graphicsPipeline->header.num_vertex_samplers;
++        }
++        if (commandBuffer->needVertexStorageTextureBind) {
++            neededViews += graphicsPipeline->header.num_vertex_storage_textures;
++        }
++        if (commandBuffer->needVertexStorageBufferBind) {
++            neededViews += graphicsPipeline->header.num_vertex_storage_buffers;
++        }
++        if (commandBuffer->needFragmentSamplerBind) {
++            neededSamplers += graphicsPipeline->header.num_fragment_samplers;
++            neededViews += graphicsPipeline->header.num_fragment_samplers;
++        }
++        if (commandBuffer->needFragmentStorageTextureBind) {
++            neededViews += graphicsPipeline->header.num_fragment_storage_textures;
++        }
++        if (commandBuffer->needFragmentStorageBufferBind) {
++            neededViews += graphicsPipeline->header.num_fragment_storage_buffers;
++        }
++        if (neededViews > commandBuffer->gpuDescriptorHeaps[0]->maxDescriptors - commandBuffer->gpuDescriptorHeaps[0]->currentDescriptorIndex ||
++            neededSamplers > commandBuffer->gpuDescriptorHeaps[1]->maxDescriptors - commandBuffer->gpuDescriptorHeaps[1]->currentDescriptorIndex) {
++            D3D12_INTERNAL_SetGPUDescriptorHeaps(commandBuffer);
++        }
+     }
+ 
+     D3D12_CPU_DESCRIPTOR_HANDLE cpuHandles[MAX_TEXTURE_SAMPLERS_PER_STAGE];
