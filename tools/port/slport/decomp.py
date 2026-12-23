@@ -380,15 +380,26 @@ def clang_arguments(directory, args, file, extra):
 # git
 
 
+def _git_env():
+    if os.name != "nt":
+        return None
+    env = os.environ.copy()
+    # Prevent MSYS2 git from glob/brace-expanding revspecs such as FETCH_HEAD^{commit}.
+    msys = env.get("MSYS", "")
+    if "noglob" not in msys.split():
+        env["MSYS"] = f"{msys} noglob".strip()
+    return env
+
+
 def git(root, *args, check=True):
-    result = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
+    result = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, env=_git_env())
     if check and result.returncode != 0:
         raise Error(f"git {' '.join(args)} in {root}: {result.stderr.strip()}")
     return result
 
 
 def git_bytes(root, *args):
-    result = subprocess.run(["git", "-C", root, *args], capture_output=True)
+    result = subprocess.run(["git", "-C", root, *args], capture_output=True, env=_git_env())
     if result.returncode != 0:
         raise Error(f"git {' '.join(args)} in {root}: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout

@@ -1920,6 +1920,6 @@ def check(port, out, commands, safe, jobs=None):
     os.makedirs(work, exist_ok=True)
     path = os.path.join(work, "puns.txt")
     shown = os.path.relpath(safe, manifest.root) if os.path.abspath(safe).startswith(manifest.root + os.sep) else safe
-    with open(path, "w") as file:
+    with open(path, "w", encoding="utf-8", newline="\n") as file:
         file.write(report_text(report, findings, stale, shown, result.exempt))
     return report, findings, new, stale, path

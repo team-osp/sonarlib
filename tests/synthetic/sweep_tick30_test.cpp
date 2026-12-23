@@ -50,17 +50,45 @@ uint64_t fnv1a(const uint8_t* data, size_t size) {
     return h;
 }
 
-// A recording's hash with its build id zeroed: the id names the test's own build, and nothing else in a
-// deterministic run's recording depends on the host.
+// A recording's hash with its build id removed from the PROG chunk: the id names the test's own build (and is absent
+// on non-ELF hosts), and nothing else in a deterministic run's recording depends on the host.
 uint64_t recording_hash(const tick30_result& r) {
     std::vector<uint8_t> bytes(r.recording, r.recording + r.recording_size);
     sl_input_replay_info info;
     CHECK_EQ(sl_input_replay_read_info(bytes.data(), bytes.size(), &info), SL_OK);
-    if (info.build_id_size != 0) {
-        const auto at = std::search(bytes.begin(), bytes.end(), info.build_id, info.build_id + info.build_id_size);
-        CHECK(at != bytes.end());
-        if (at != bytes.end())
-            std::fill_n(at, info.build_id_size, 0);
+    static constexpr uint8_t prog_tag[4] = {'P', 'R', 'O', 'G'};
+    const auto prog = std::search(bytes.begin(), bytes.end(), std::begin(prog_tag), std::end(prog_tag));
+    CHECK(prog != bytes.end());
+    if (prog != bytes.end() && info.build_id_size != 0) {
+        size_t len_pos = static_cast<size_t>(prog - bytes.begin()) + 4;
+        uint64_t len = 0;
+        size_t len_bytes = 0;
+        for (uint32_t shift = 0; shift < 64 && len_pos + len_bytes < bytes.size(); shift += 7) {
+            const uint8_t b = bytes[len_pos + len_bytes++];
+            len |= static_cast<uint64_t>(b & 0x7fu) << shift;
+            if (!(b & 0x80u))
+                break;
+        }
+        CHECK(len >= info.build_id_size);
+        const size_t body_pos = len_pos + len_bytes;
+        const size_t id_pos = body_pos + static_cast<size_t>(len) - info.build_id_size;
+        CHECK(id_pos + info.build_id_size <= bytes.size());
+        CHECK(std::equal(info.build_id, info.build_id + info.build_id_size,
+                         bytes.begin() + static_cast<ptrdiff_t>(id_pos)));
+        bytes.erase(bytes.begin() + static_cast<ptrdiff_t>(id_pos),
+                    bytes.begin() + static_cast<ptrdiff_t>(id_pos + info.build_id_size));
+        std::vector<uint8_t> new_len;
+        uint64_t v = len - info.build_id_size;
+        do {
+            uint8_t b = static_cast<uint8_t>(v & 0x7fu);
+            v >>= 7;
+            if (v)
+                b |= 0x80u;
+            new_len.push_back(b);
+        } while (v);
+        bytes.erase(bytes.begin() + static_cast<ptrdiff_t>(len_pos),
+                    bytes.begin() + static_cast<ptrdiff_t>(len_pos + len_bytes));
+        bytes.insert(bytes.begin() + static_cast<ptrdiff_t>(len_pos), new_len.begin(), new_len.end());
     }
     return fnv1a(bytes.data(), bytes.size());
 }
@@ -166,7 +194,7 @@ TEST_CASE("the reference run is the same on every host") {
     // commit. The frame hash changes with the scene's frame too, and with the null render sink's encoding.
     constexpr uint64_t final_state = 0xd0e9706a62baa6f3ull;
     constexpr uint64_t final_frame = 0x80b743cb1630ef3full;
-    constexpr uint64_t recording = 0xbe3eac73ff8ca08eull;
+    constexpr uint64_t recording = 0xc9517ab090794752ull;
     const auto reference = run(rates[1].rate, nullptr, 1);
     REQUIRE_EQ(reference->tick_count, ticks + 1);
     CHECK_EQ(reference->hashes[ticks], final_state);

@@ -283,7 +283,7 @@ TEST_CASE("case-insensitive mounts find names in any ASCII case") {
 
 TEST_CASE("a directory listing is sorted and stops when asked") {
     TempDir tmp("listing");
-    for (const char* name : {"b", "a", "c", "B", "aa"})
+    for (const char* name : {"b", "a", "c", "D", "aa"})
         write_host_file(tmp / (std::string("dir/") + name).c_str(), name);
     FileSystem fs;
     const sl_fs_desc desc = local_desc();
@@ -292,7 +292,7 @@ TEST_CASE("a directory listing is sorted and stops when asked") {
     Names names;
     REQUIRE_EQ(fs.list("game:", &Names::add, &names), SL_OK);
     REQUIRE_EQ(names.names.size(), size_t{5});
-    CHECK_EQ(names.names[0].c_str(), "B");
+    CHECK_EQ(names.names[0].c_str(), "D");
     CHECK_EQ(names.names[1].c_str(), "a");
     CHECK_EQ(names.names[2].c_str(), "aa");
     CHECK_EQ(names.names[3].c_str(), "b");
