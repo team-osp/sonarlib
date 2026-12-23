@@ -1054,7 +1054,7 @@ class Update(unittest.TestCase):
         self.assertEqual(ws.head(), commit)
         self.assertEqual(ws.lock()["decomp"]["commit"], commit)
         ws.ok(self, "check")
-        self.assertEqual(read(ws.path(".sl_port/update/gate.log")), b"gate: passed\n")
+        self.assertEqual(read(ws.path(".sl_port/update/gate.log")).replace(b"\r\n", b"\n"), b"gate: passed\n")
 
     def test_renamed_file_and_placeholder(self):
         ws = workspace(self)
@@ -2352,7 +2352,8 @@ class Folders(unittest.TestCase):
         self.assertEqual(nearest("/w/port/a.c", [("/w/port", "port"), ("/w/port", "other")]), ("/w/port", "port"))
         # A build's directories are its commands', the outermost, under the port's root.
         self.assertEqual(folders.builds(["/w/port/build", "/w/port/build/_deps/x", "/w", "", "/w/port/b2/"],
-                                        "/w/port"), ["/w/port/b2", "/w/port/build"])
+                                        "/w/port"),
+                         [os.path.abspath("/w/port/b2"), os.path.abspath("/w/port/build")])
         # A command that runs in the root itself is a build in the port's source folder, whose commands' other
         # directories are the port's own folders.
         self.assertEqual(folders.builds(["/w/port", "/w/port/seam"], "/w/port"), [])

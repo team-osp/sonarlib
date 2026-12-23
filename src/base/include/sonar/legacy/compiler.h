@@ -124,12 +124,22 @@ static inline int sl_cw_lhbrx(const void* base, int offset) {
     placed in `.ctors` (`sl_port.py`). It defines a constructor function, which the host runs in link order, in a
     unit before the initializers the host's compiler emits for that unit. The pointer is copied to a function pointer,
     as ISO C and C++ convert between the two only conditionally. */
+#ifdef _WIN32
+#define SL_CW_CTOR(name)                                                                                               \
+    static void sl_cw_ctor_##name(void) {                                                                              \
+        void (*sl_cw_function)(void);                                                                                  \
+        __builtin_memcpy(&sl_cw_function, &(name), sizeof sl_cw_function);                                             \
+        sl_cw_function();                                                                                              \
+    }                                                                                                                  \
+    __attribute__((used, section(".CRT$XCU"))) static void (*const sl_cw_ctor_ptr_##name)(void) = sl_cw_ctor_##name;
+#else
 #define SL_CW_CTOR(name)                                                                                               \
     __attribute__((constructor)) static void sl_cw_ctor_##name(void) {                                                 \
         void (*sl_cw_function)(void);                                                                                  \
         __builtin_memcpy(&sl_cw_function, &(name), sizeof sl_cw_function);                                             \
         sl_cw_function();                                                                                              \
     }
+#endif
 
 /** |x| of an int through sl_cw_abs: `__abs(INT_MIN)` is INT_MIN. */
 #define __abs(x) sl_cw_abs(x)

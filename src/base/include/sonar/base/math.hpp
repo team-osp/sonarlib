@@ -124,15 +124,35 @@ inline float length(const V& v) {
 inline double length(const Vec3d& v) { return std::sqrt(dot(v, v)); }
 
 // The unit vector along v, or the zero vector when v is zero (or NaN). A vector so short that its squared length
-// underflows is first scaled up exactly by a power of two, so it normalizes as accurately as any other.
+// underflows is normalized in double, so it normalizes as accurately as any other without scaling overflow.
 template <MathVector V>
 inline V normalize(const V& v) {
     const float len_sq = dot(v, v);
     if (len_sq >= std::numeric_limits<float>::min())
         return v / std::sqrt(len_sq);
-    const V scaled = v * 0x1p100f;
-    const float scaled_sq = dot(scaled, scaled);
-    return scaled_sq > 0.0f ? scaled / std::sqrt(scaled_sq) : V{};
+    if constexpr (std::is_same_v<V, Vec2>) {
+        const double x = v.x, y = v.y;
+        const double d = x * x + y * y;
+        if (!(d > 0.0))
+            return {};
+        const double len = std::sqrt(d);
+        return {static_cast<float>(x / len), static_cast<float>(y / len)};
+    } else if constexpr (std::is_same_v<V, Vec3>) {
+        const double x = v.x, y = v.y, z = v.z;
+        const double d = x * x + y * y + z * z;
+        if (!(d > 0.0))
+            return {};
+        const double len = std::sqrt(d);
+        return {static_cast<float>(x / len), static_cast<float>(y / len), static_cast<float>(z / len)};
+    } else {
+        const double x = v.x, y = v.y, z = v.z, w = v.w;
+        const double d = x * x + y * y + z * z + w * w;
+        if (!(d > 0.0))
+            return {};
+        const double len = std::sqrt(d);
+        return {static_cast<float>(x / len), static_cast<float>(y / len), static_cast<float>(z / len),
+                static_cast<float>(w / len)};
+    }
 }
 
 // Exact at both ends: lerp(a, b, 0) == a and lerp(a, b, 1) == b for finite values.

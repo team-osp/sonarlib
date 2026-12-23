@@ -35,7 +35,7 @@ def builds(directories, port_root):
     root; none where a command runs in the root itself, a build in the port's source folder (the module's
     docstring)."""
     root = os.path.abspath(port_root)
-    found = {os.path.normpath(directory) for directory in directories if directory}
+    found = {os.path.abspath(directory) for directory in directories if directory}
     if any(os.path.normcase(d) == os.path.normcase(root) for d in found):
         return []
     under = sorted(folder for folder in found if _starts_under(folder, root))
