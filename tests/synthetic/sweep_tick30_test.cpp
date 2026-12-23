@@ -10,6 +10,7 @@
 #include <sonar/input.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <memory>
 #include <vector>
@@ -57,7 +58,7 @@ uint64_t recording_hash(const tick30_result& r) {
     sl_input_replay_info info;
     CHECK_EQ(sl_input_replay_read_info(bytes.data(), bytes.size(), &info), SL_OK);
     static constexpr uint8_t prog_tag[4] = {'P', 'R', 'O', 'G'};
-    const auto prog = std::search(bytes.begin(), bytes.end(), std::begin(prog_tag), std::end(prog_tag));
+    const auto prog = std::search(bytes.begin(), bytes.end(), prog_tag, prog_tag + 4);
     CHECK(prog != bytes.end());
     if (prog != bytes.end() && info.build_id_size != 0) {
         size_t len_pos = static_cast<size_t>(prog - bytes.begin()) + 4;
@@ -74,21 +75,21 @@ uint64_t recording_hash(const tick30_result& r) {
         const size_t id_pos = body_pos + static_cast<size_t>(len) - info.build_id_size;
         CHECK(id_pos + info.build_id_size <= bytes.size());
         CHECK(std::equal(info.build_id, info.build_id + info.build_id_size,
-                         bytes.begin() + static_cast<ptrdiff_t>(id_pos)));
-        bytes.erase(bytes.begin() + static_cast<ptrdiff_t>(id_pos),
-                    bytes.begin() + static_cast<ptrdiff_t>(id_pos + info.build_id_size));
+                         bytes.begin() + static_cast<std::ptrdiff_t>(id_pos)));
+        bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(id_pos),
+                    bytes.begin() + static_cast<std::ptrdiff_t>(id_pos + info.build_id_size));
         std::vector<uint8_t> new_len;
         uint64_t v = len - info.build_id_size;
         do {
             uint8_t b = static_cast<uint8_t>(v & 0x7fu);
             v >>= 7;
             if (v)
-                b |= 0x80u;
+                b = static_cast<uint8_t>(b | 0x80u);
             new_len.push_back(b);
         } while (v);
-        bytes.erase(bytes.begin() + static_cast<ptrdiff_t>(len_pos),
-                    bytes.begin() + static_cast<ptrdiff_t>(len_pos + len_bytes));
-        bytes.insert(bytes.begin() + static_cast<ptrdiff_t>(len_pos), new_len.begin(), new_len.end());
+        bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(len_pos),
+                    bytes.begin() + static_cast<std::ptrdiff_t>(len_pos + len_bytes));
+        bytes.insert(bytes.begin() + static_cast<std::ptrdiff_t>(len_pos), new_len.begin(), new_len.end());
     }
     return fnv1a(bytes.data(), bytes.size());
 }
