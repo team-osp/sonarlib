@@ -528,20 +528,26 @@ sl_result sl_import::locate_in_directory(const char* path, uint32_t& file) const
     if (parts.empty())
         return SL_ERROR_NOT_FOUND; // the root is not a file
 
+    std::string exact;
+    for (const std::string& part : parts)
+        exact += (exact.empty() ? "" : "/") + part;
+    const auto exact_at = std::lower_bound(listing.begin(), listing.end(), exact,
+                                           [](const SourceFile& a, const std::string& b) { return a.path < b; });
+    if (exact_at != listing.end() && exact_at->path == exact && exact_at->system < 0) {
+        file = static_cast<uint32_t>(exact_at - listing.begin());
+        return SL_OK;
+    }
+
     std::string host = root + "/files";
     std::string found;
     for (size_t i = 0; i < parts.size(); ++i) {
         const fs::HostKind want = i + 1 == parts.size() ? fs::HostKind::file : fs::HostKind::directory;
-        std::string name = parts[i];
-        if (fs::host_stat((host + "/" + name).c_str()).kind != want) {
-            NameList list;
-            const std::string* match = list.read(host) == SL_OK ? list.fold_match(name) : nullptr;
-            if (!match || fs::host_stat((host + "/" + *match).c_str()).kind != want)
-                return SL_ERROR_NOT_FOUND;
-            name = *match;
-        }
-        host += "/" + name;
-        found += (found.empty() ? "" : "/") + name;
+        NameList list;
+        const std::string* match = list.read(host) == SL_OK ? list.fold_match(parts[i]) : nullptr;
+        if (!match || fs::host_stat((host + "/" + *match).c_str()).kind != want)
+            return SL_ERROR_NOT_FOUND;
+        host += "/" + *match;
+        found += (found.empty() ? "" : "/") + *match;
     }
     const auto at = std::lower_bound(listing.begin(), listing.end(), found,
                                      [](const SourceFile& a, const std::string& b) { return a.path < b; });

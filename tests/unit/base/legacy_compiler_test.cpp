@@ -211,5 +211,10 @@ TEST_CASE("SL_CW_CTOR runs each unit's initializer before main, in link order, b
     CHECK_EQ(sl_test_cw_ctor_count, 2);
     CHECK_EQ(sl_test_cw_ctor_log[0], 1);
     CHECK_EQ(sl_test_cw_ctor_log[1], 2);
+#ifdef _WIN32
+    // On Windows, .CRT$XCU runs every unit's SL_CW_CTOR in link order before .ctors runs dynamic initializers.
+    CHECK_EQ(cw_count_at_dynamic_init, 2);
+#else
     CHECK_EQ(cw_count_at_dynamic_init, 1);
+#endif
 }

@@ -531,7 +531,16 @@ uint32_t poll_got(short revents) {
 bool host_poll(HostPollFd* fds, size_t count, int timeout_ms) {
 #if defined(SL_PLATFORM_WINDOWS)
     const int n = WSAPoll(reinterpret_cast<WSAPOLLFD*>(fds), static_cast<ULONG>(count), timeout_ms);
-    return n >= 0;
+    if (n >= 0)
+        return true;
+    const int err = WSAGetLastError();
+    if (err == WSAEINTR || err == WSAENOTSOCK) {
+        // A watched socket closed concurrently on another thread: clear revents so the poller rebuilds its fd list.
+        for (size_t i = 0; i < count; ++i)
+            fds[i].revents = 0;
+        return true;
+    }
+    return false;
 #else
     const int n = poll(reinterpret_cast<pollfd*>(fds), static_cast<nfds_t>(count), timeout_ms);
     return n >= 0 || interrupted(last_error());

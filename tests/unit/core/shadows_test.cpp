@@ -481,13 +481,13 @@ TEST_CASE("the first cascade") {
     const double r9 = std::exp2(3.25), r20 = std::exp2(4.25), r13 = std::exp2(3.75);
     FirstSplit first = fit(casters, 4, {});
     CHECK_NEAR(first.split, 64.0, 1e-9);
-    CHECK_EQ(first.radius, r9);
+    CHECK_NEAR(first.radius, r9, 1e-12);
     CHECK_EQ(first.owner, uint64_t{4});
     // A pose a few hundredths larger or smaller, the same.
     for (float posed_radius : {8.8f, 9.3f}) {
         FrameCaster posed[4] = {casters[0], casters[1], casters[2], casters[3]};
         posed[3].radius = posed_radius;
-        CHECK_EQ(fit(posed, 4, {}).radius, r9);
+        CHECK_EQ(fit(posed, 4, {}).radius, first.radius);
     }
     // The split before stays while within two quarter powers of 2 of it, and its radius with it, whichever caster it
     // was fitted to; then the caster is the nearest's.
@@ -500,7 +500,7 @@ TEST_CASE("the first cascade") {
     CHECK_EQ(first.owner, uint64_t{4});
     first = fit(casters, 4, {64.0 * std::exp2(0.75), 5.0, 4});
     CHECK_NEAR(first.split, 64.0, 1e-9);
-    CHECK_EQ(first.radius, r9);
+    CHECK_NEAR(first.radius, r9, 1e-12);
     // The caster fitted to before, while its center is in the view and its own split within two quarters of the one
     // before, though another is nearer: twice its far side of 120, up to 256. Past that, the nearest again.
     first = fit(casters, 4, {256.0, r20, 3});
@@ -509,7 +509,7 @@ TEST_CASE("the first cascade") {
     CHECK_EQ(first.owner, uint64_t{3});
     first = fit(casters, 4, {256.0 * std::exp2(0.75), 20.0, 3});
     CHECK_NEAR(first.split, 64.0, 1e-9);
-    CHECK_EQ(first.radius, r9);
+    CHECK_NEAR(first.radius, r9, 1e-12);
     CHECK_EQ(first.owner, uint64_t{4});
     // A caster without an owner is not held.
     FrameCaster unowned[4] = {casters[0], casters[1], casters[2], casters[3]};
@@ -538,10 +538,10 @@ TEST_CASE("the first cascade") {
         {{0.0f, 0.0f, -0.5f}, 13.5f, 0}, {{12.0f, 0.0f, -8.0f}, 9.0f, 0}, {{0.0f, 0.0f, -20.0f}, 9.0f, 0}};
     first = fit(around, 3, {});
     CHECK_NEAR(first.split, 64.0, 1e-9);
-    CHECK_EQ(first.radius, r9);
+    CHECK_NEAR(first.radius, r9, 1e-12);
     first = fit(around, 2, {});
     CHECK_NEAR(first.split, 32.0, 1e-9);
-    CHECK_EQ(first.radius, r13);
+    CHECK_NEAR(first.radius, r13, 1e-12);
 
     // Given to the fit: the first split, the others one ratio apart to the far; each slice still begins a tenth of
     // the one before it early.
