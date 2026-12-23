@@ -35,10 +35,8 @@ void ModsPage::field(const char* name, const char* text) {
 }
 
 void ModsPage::write(Markup& m, bool opened) {
-    if (opened)
-        refresh(true);
-    else
-        refresh(false);
+    (void)opened;
+    refresh(false);
 
     m.open("div", "md-list", "section");
     m.leaf("h2", nullptr, nullptr);

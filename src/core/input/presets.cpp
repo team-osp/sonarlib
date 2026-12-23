@@ -575,13 +575,13 @@ const sl_input_binding* default_bindings_for_type_span(sl_input_profile profile,
     }
     switch (type) {
     case SL_INPUT_CONTROLLER_GAMECUBE:
+    case SL_INPUT_CONTROLLER_PLAYSTATION:
         count = static_cast<uint32_t>(std::size(gc_positional_pad));
         return gc_positional_pad;
     case SL_INPUT_CONTROLLER_NINTENDO_SWITCH:
         count = static_cast<uint32_t>(std::size(gc_switch_pad));
         return gc_switch_pad;
     case SL_INPUT_CONTROLLER_XBOX:
-    case SL_INPUT_CONTROLLER_PLAYSTATION:
     case SL_INPUT_CONTROLLER_GENERIC:
     case SL_INPUT_CONTROLLER_UNKNOWN:
     default: count = static_cast<uint32_t>(std::size(gc_modern_pad)); return gc_modern_pad;

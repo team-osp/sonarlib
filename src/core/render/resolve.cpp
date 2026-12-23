@@ -822,7 +822,9 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
                 continue;
             if (j + 1 < prev->mesh_sorted_count && prev->mesh_sorted[j + 1].id == c.id)
                 mesh_cause_[c.index] = SL_SNAP_DUPLICATE;
-            else if (same_vertices(prev->mesh_descs[prev->mesh_sorted[j].index], cur.mesh_descs[c.index]))
+            else if (same_vertices(prev->mesh_descs[prev->mesh_sorted[j].index], cur.mesh_descs[c.index]) &&
+                     (!cur.mesh_smooth[c.index] ||
+                      near_meshes(prev->mesh_descs[prev->mesh_sorted[j].index], cur.mesh_descs[c.index])))
                 mesh_match_[c.index] = prev->mesh_sorted[j].index;
         }
         if (smooth_motion_)

@@ -3,9 +3,20 @@ name: Build and Test
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, staging]
+    tags: ['v*']
   pull_request:
+    branches: [master, main, staging]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'CI tier to run'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - staging
+          - full
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -13,46 +24,142 @@ concurrency:
 
 jobs:
   approve-pr:
-    name: Maintainer approval (PR)
-    if: github.event_name == 'pull_request'
+    name: Maintainer approval (fork PR)
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     environment: ci-approval
     steps:
-      - run: echo "PR CI approved by maintainer"
+      - run: echo "Fork PR CI approved by maintainer"
 
-  linux:
-    name: Linux (${{ matrix.preset }})
+  # Lightweight integration check: runs on staging PRs, staging pushes, and full gates.
+  linux-gcc:
+    name: Linux (ci-gcc)
     needs: [approve-pr]
     if: ${{ always() && (needs.approve-pr.result == 'success' || needs.approve-pr.result == 'skipped') }}
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [ci-gcc, ci-clang]
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build clang glslang-tools spirv-tools \
+            ninja-build ccache glslang-tools spirv-tools \
             libfreetype-dev libgl-dev libegl-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev \
             libwayland-dev libxkbcommon-dev libdbus-1-dev libudev-dev \
             libasound2-dev libpulse-dev libpipewire-0.3-dev
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: sonarlib-linux-ci-gcc-ccache-${{ github.sha }}
+          restore-keys: |
+            sonarlib-linux-ci-gcc-ccache-
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_MAXSIZE: 1G
+        run: |
+          cmake --preset ci-gcc \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }} --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_MAXSIZE: 1G
+        run: |
+          ccache -z
+          cmake --build --preset ci-gcc --parallel
+          ccache -s
       - name: Test
-        run: ctest --preset ${{ matrix.preset }} --output-on-failure --parallel
+        run: ctest --preset ci-gcc --output-on-failure --parallel
       - name: Install stage
-        run: cmake --install build/${{ matrix.preset }} --prefix build/install-${{ matrix.preset }}
+        if: >-
+          (github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) ||
+          (github.event_name == 'pull_request' && (github.base_ref == 'master' || github.base_ref == 'main')) ||
+          (github.event_name == 'workflow_dispatch' && inputs.mode == 'full')
+        run: cmake --install build/ci-gcc --prefix build/install-ci-gcc
+      - name: Upload package artifact
+        if: >-
+          (github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) ||
+          (github.event_name == 'pull_request' && (github.base_ref == 'master' || github.base_ref == 'main')) ||
+          (github.event_name == 'workflow_dispatch' && inputs.mode == 'full')
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonarlib-linux-ci-gcc
+          path: build/install-ci-gcc
+          retention-days: 14
+
+  # Full gate jobs: only on PRs/pushes to master/main, release tags, or full workflow_dispatch.
+  linux-clang:
+    name: Linux (ci-clang)
+    needs: [approve-pr]
+    if: >-
+      always() &&
+      (needs.approve-pr.result == 'success' || needs.approve-pr.result == 'skipped') &&
+      (
+        (github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) ||
+        (github.event_name == 'pull_request' && (github.base_ref == 'master' || github.base_ref == 'main')) ||
+        (github.event_name == 'workflow_dispatch' && inputs.mode == 'full')
+      )
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build ccache clang glslang-tools spirv-tools \
+            libfreetype-dev libgl-dev libegl-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev \
+            libwayland-dev libxkbcommon-dev libdbus-1-dev libudev-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: sonarlib-linux-ci-clang-ccache-${{ github.sha }}
+          restore-keys: |
+            sonarlib-linux-ci-clang-ccache-
+      - name: Configure
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_MAXSIZE: 1G
+        run: |
+          cmake --preset ci-clang \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_MAXSIZE: 1G
+        run: |
+          ccache -z
+          cmake --build --preset ci-clang --parallel
+          ccache -s
+      - name: Test
+        run: ctest --preset ci-clang --output-on-failure --parallel
+      - name: Install stage
+        run: cmake --install build/ci-clang --prefix build/install-ci-clang
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sonarlib-linux-${{ matrix.preset }}
-          path: build/install-${{ matrix.preset }}
+          name: sonarlib-linux-ci-clang
+          path: build/install-ci-clang
           retention-days: 14
 
   macos-metal:
@@ -64,11 +171,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
-        run: brew install ninja glslang spirv-tools freetype
+        run: brew install ninja ccache glslang spirv-tools freetype
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: sonarlib-macos-ccache-${{ github.sha }}
+          restore-keys: |
+            sonarlib-macos-ccache-
       - name: Configure
-        run: cmake --preset ci-macos
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_MAXSIZE: 1G
+        run: |
+          cmake --preset ci-macos \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
-        run: cmake --build --preset ci-macos --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_MAXSIZE: 1G
+        run: |
+          ccache -z
+          cmake --build --preset ci-macos --parallel
+          ccache -s
       - name: Test
         run: ctest --preset ci-macos --output-on-failure --parallel
       - name: Install stage
@@ -83,7 +215,14 @@ jobs:
   windows-dx12:
     name: Windows x64 (Clang / CLANG64, Direct3D 12 / DXIL & Vulkan)
     needs: [approve-pr]
-    if: ${{ always() && (needs.approve-pr.result == 'success' || needs.approve-pr.result == 'skipped') }}
+    if: >-
+      always() &&
+      (needs.approve-pr.result == 'success' || needs.approve-pr.result == 'skipped') &&
+      (
+        (github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) ||
+        (github.event_name == 'pull_request' && (github.base_ref == 'master' || github.base_ref == 'main')) ||
+        (github.event_name == 'workflow_dispatch' && inputs.mode == 'full')
+      )
     runs-on: windows-2022
     steps:
       - name: Exclude build paths from Windows Defender

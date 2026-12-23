@@ -336,8 +336,8 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
         const int cap_dev = find_selected_device();
         const bool kb_cap = cap_dev >= 0 && infos_[cap_dev].kind == SL_INPUT_DEVICE_KEYBOARD;
         m.leaf("div", "pl-listening", "banner");
-        m.format(kb_cap ? "Listening for <b>%s</b> &mdash; press any key (click Cancel to abort)..."
-                        : "Listening for <b>%s</b> &mdash; press any button or trigger (Esc to cancel)...",
+        m.format(kb_cap ? "Listening for <b>%s</b> — press any key (click Cancel to abort)..."
+                        : "Listening for <b>%s</b> — press any button or trigger (Esc to cancel)...",
                  control_label(capture_control_));
     }
 
@@ -540,7 +540,7 @@ void PlayersPage::write(Markup& m, Snapshot& snapshot, const SettingRules& rules
     // Collapsible advanced customization (controller type override, custom preset save/delete, per-button remapping).
     m.open("div", "pl-config", "section");
     m.leaf("h2", nullptr, nullptr);
-    m.raw("Customize buttons &mdash; ");
+    m.raw("Customize buttons — ");
     m.text(shown_name(sel));
 
     m.open("div", "pl-custom-bar", "btns");
