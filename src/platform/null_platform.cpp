@@ -29,6 +29,7 @@ void rumble(uint64_t, float, bool) {}
 uint32_t add_gamepad_mappings(const char*, size_t) { return 0; }
 void text_input(uint32_t, bool) {}
 void show_pointer(bool) {}
+void set_relative_mouse(uint32_t, bool) {}
 bool set_clipboard_text(const char*) { return false; }
 bool clipboard_text(char*, size_t) { return false; }
 

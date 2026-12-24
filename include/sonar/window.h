@@ -305,6 +305,22 @@ typedef int (*sl_window_input_fn)(void* user, const sl_window_input_record* reco
     forgets the hook when it stops. SL_ERROR_NOT_INITIALIZED while the window system is stopped. Main thread. */
 SL_API sl_result sl_window_set_input_hook(sl_window_input_fn fn, void* user);
 
+/** Pointer motion callback: window-space position (x, y) and relative delta (dx, dy). */
+typedef void (*sl_window_pointer_fn)(void* user, float x, float y, float dx, float dy);
+
+/** Mouse wheel callback: horizontal (x) and vertical (y) scroll deltas. */
+typedef void (*sl_window_wheel_fn)(void* user, float x, float y);
+
+/** Installs a pointer motion hook called when the overlay does not want the mouse. NULL removes it. Main thread. */
+SL_API sl_result sl_window_set_pointer_hook(sl_window_pointer_fn fn, void* user);
+
+/** Installs a mouse wheel hook called when the overlay does not want the mouse. NULL removes it. Main thread. */
+SL_API sl_result sl_window_set_wheel_hook(sl_window_wheel_fn fn, void* user);
+
+/** Enables or disables relative mouse mode (cursor grab + unbounded deltas) on `window`. Automatically releases
+    while the overlay wants the mouse. Main thread. */
+SL_API sl_result sl_window_set_relative_mouse(sl_window window, int enabled);
+
 /* ---- Presentation ------------------------------------------------------------------------------------------ */
 
 /** Sets the window's pacing and the limiter's rate ({0, 0}: the display's refresh rate). Where the window cannot

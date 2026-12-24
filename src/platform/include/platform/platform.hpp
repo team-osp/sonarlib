@@ -165,6 +165,7 @@ struct Event {
     sl_input_controller_type controller_type; // device_added, for a gamepad
     sl_input_event input;                     // time_ns on the host clock
     float x, y;                               // pointer, wheel
+    float dx, dy;                             // pointer relative delta
     char text[64];                            // text: at most 63 bytes, cut at the last whole character, and terminated
     bool focused;                             // window_focus
     char name[64];         // device_added and joystick_added: the device's name as the platform gives it, cut
@@ -196,6 +197,8 @@ uint32_t add_gamepad_mappings(const char* text, size_t size);
 void text_input(uint32_t window, bool on);
 // Shows or hides the mouse pointer, over every window.
 void show_pointer(bool on);
+// Enables or disables relative mouse mode (cursor grab + unbounded relative motion deltas) on a window.
+void set_relative_mouse(uint32_t window, bool on);
 // Puts UTF-8 text on the system's clipboard. False without video or when the platform refused.
 bool set_clipboard_text(const char* text);
 // Writes the clipboard's UTF-8 text into out, NUL-terminated and cut to cap - 1 bytes; false, leaving out alone,

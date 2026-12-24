@@ -401,6 +401,8 @@ bool translate(const SDL_Event& e, uint64_t host_now, uint64_t sdl_now, Event& o
         out.window = e.motion.windowID;
         out.x = e.motion.x;
         out.y = e.motion.y;
+        out.dx = e.motion.xrel;
+        out.dy = e.motion.yrel;
         return true;
     case SDL_EVENT_MOUSE_WHEEL:
         out.kind = EventKind::wheel;
@@ -906,6 +908,13 @@ void show_pointer(bool on) {
         SDL_ShowCursor();
     else
         SDL_HideCursor();
+}
+
+void set_relative_mouse(uint32_t window, bool on) {
+    if (!g_state.video)
+        return;
+    if (SDL_Window* w = window_of(window))
+        SDL_SetWindowRelativeMouseMode(w, on);
 }
 
 bool set_clipboard_text(const char* text) { return g_state.video && text && SDL_SetClipboardText(text); }
