@@ -127,6 +127,10 @@ constexpr const char* present_delay = "sonar.video.present_delay";
 constexpr const char* smooth_motion = "sonar.video.smooth_motion";
 constexpr const char* widescreen = "sonar.video.widescreen";
 constexpr const char* hdr = "sonar.video.hdr";
+constexpr const char* hdr_paper_white = "sonar.video.hdr_paper_white";
+constexpr const char* hdr_peak_brightness = "sonar.video.hdr_peak_brightness";
+constexpr const char* hdr_contrast = "sonar.video.hdr_contrast";
+constexpr const char* hdr_vibrancy = "sonar.video.hdr_vibrancy";
 constexpr const char* render_scale = "sonar.video.render_scale";
 constexpr const char* dynamic_resolution = "sonar.video.dynamic_resolution";
 constexpr const char* ui_scale = "sonar.video.ui_scale";
@@ -630,6 +634,36 @@ sl_result register_video_settings(sl_window_mode mode, sl_window_pacing pacing, 
                           "Outputs high dynamic range (scRGB or HDR10) when the display and GPU driver support it, "
                           "expanding bright lights, emissives and highlights above SDR paper white",
                           false, Look{nullptr, cost_free});
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::hdr_paper_white).id) {
+        const sl_result result =
+            register_int(video_key::hdr_paper_white, "HDR paper white",
+                         "Game reference white brightness in nits when HDR is enabled (UI stays at SDR desktop white)",
+                         220, 80, 600, {.cost = cost_free, .unit = " nits"});
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::hdr_peak_brightness).id) {
+        const sl_result result =
+            register_int(video_key::hdr_peak_brightness, "HDR peak brightness",
+                         "Maximum highlight luminance in nits for lights, speculars and emissives in HDR", 800, 300,
+                         2000, {.cost = cost_free, .unit = " nits"});
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::hdr_contrast).id) {
+        const sl_result result = register_int(video_key::hdr_contrast, "HDR contrast",
+                                              "Dynamic-range contrast shaping for the game image in HDR", 35, 0, 100,
+                                              {.cost = cost_free, .unit = "%"});
+        if (result != SL_OK)
+            return result;
+    }
+    if (!sl_settings_find(video_key::hdr_vibrancy).id) {
+        const sl_result result = register_int(video_key::hdr_vibrancy, "HDR vibrancy",
+                                              "Wide-gamut color richness boost for the game image in HDR", 25, 0, 100,
+                                              {.cost = cost_free, .unit = "%"});
         if (result != SL_OK)
             return result;
     }
@@ -2353,7 +2387,11 @@ void WindowSystem::video_changed(sl_setting setting) {
              same(setting, sl_settings_find(video_key::reflections)) ||
              same(setting, sl_settings_find(video_key::draw_distance)))
         apply_video_picture();
-    else if (same(setting, sl_settings_find(video_key::hdr)))
+    else if (same(setting, sl_settings_find(video_key::hdr)) ||
+             same(setting, sl_settings_find(video_key::hdr_paper_white)) ||
+             same(setting, sl_settings_find(video_key::hdr_peak_brightness)) ||
+             same(setting, sl_settings_find(video_key::hdr_contrast)) ||
+             same(setting, sl_settings_find(video_key::hdr_vibrancy)))
         apply_video_hdr();
     else if (same(setting, sl_settings_find(video_key::backend)))
         apply_video_backend();
@@ -2574,14 +2612,36 @@ void WindowSystem::refresh_hdr_availability() {
     const bool supported = w && w->swapchain.attached() && w->swapchain.supports_hdr();
     (void)sl_settings_set_available(setting, supported ? 1 : 0,
                                     supported ? nullptr : "This display or GPU backend does not support HDR output");
+    const bool on = supported && sl_settings_get_bool(setting) != 0;
+    const char* const reason = !supported ? "This display or GPU backend does not support HDR output"
+                               : !on      ? "Turn on HDR output to adjust"
+                                          : nullptr;
+    for (const char* key : {video_key::hdr_paper_white, video_key::hdr_peak_brightness, video_key::hdr_contrast,
+                            video_key::hdr_vibrancy}) {
+        const sl_setting sub = sl_settings_find(key);
+        if (sub.id)
+            (void)sl_settings_set_available(sub, on ? 1 : 0, reason);
+    }
 }
 
 void WindowSystem::apply_video_hdr() {
     const sl_setting setting = sl_settings_find(video_key::hdr);
     hdr_ = setting.id && sl_settings_get_bool(setting) != 0;
+    const sl_setting pw_s = sl_settings_find(video_key::hdr_paper_white);
+    const sl_setting pk_s = sl_settings_find(video_key::hdr_peak_brightness);
+    const sl_setting ct_s = sl_settings_find(video_key::hdr_contrast);
+    const sl_setting vb_s = sl_settings_find(video_key::hdr_vibrancy);
+    hdr_paper_white_ = pw_s.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(pw_s), 80, 600)) : 220u;
+    hdr_peak_brightness_ =
+        pk_s.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(pk_s), 300, 2000)) : 800u;
+    hdr_contrast_ = ct_s.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(ct_s), 0, 100)) : 35u;
+    hdr_vibrancy_ = vb_s.id ? static_cast<uint32_t>(std::clamp<int64_t>(sl_settings_get_int(vb_s), 0, 100)) : 25u;
+    refresh_hdr_availability();
     Window* w = windows_.get(bound_);
     if (!w || !w->swapchain.attached())
         return;
+    w->swapchain.set_hdr_tuning(static_cast<float>(hdr_paper_white_), static_cast<float>(hdr_peak_brightness_),
+                                static_cast<float>(hdr_contrast_) / 100.0f, static_cast<float>(hdr_vibrancy_) / 100.0f);
     const bool want = hdr_ && w->swapchain.supports_hdr();
     if (!w->swapchain.set_hdr(want) && want)
         SL_WARN(log_module, "HDR output could not be enabled on this window; keeping SDR");

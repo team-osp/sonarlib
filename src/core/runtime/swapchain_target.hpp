@@ -63,6 +63,16 @@ class SwapchainOverlay {
         (void)hdr;
         return false;
     }
+    // Updates the active display HDR mode, paper white, and peak luminance (in nits) before canvas()/draw_image().
+    virtual void set_hdr_mode(gpu::HdrMode hdr) { (void)hdr; }
+    virtual void set_hdr_params(float paper_white, float peak_nits, float ui_paper_white = 0.0f, float contrast = 0.35f,
+                                float saturation = 0.25f) {
+        (void)paper_white;
+        (void)peak_nits;
+        (void)ui_paper_white;
+        (void)contrast;
+        (void)saturation;
+    }
     // A texture of target's size and format to draw the letterboxed image into in place of target, a swapchain
     // image of width x height pixels, when the overlay reads what is under it this present; draw_over then gets
     // target and copies the texture into it. Null, as by default, to draw into target.
@@ -125,6 +135,15 @@ class SwapchainTarget final : public PresentTarget {
     bool set_hdr(bool on);
     // The active HDR output encoding (HdrMode::none for SDR or offscreen).
     gpu::HdrMode hdr_mode() const;
+    // Queries the display's SDR white level and peak luminance in nits when available.
+    bool hdr_params(float* paper_white, float* peak_nits) const;
+    void set_hdr_tuning(float paper_white, float peak_nits, float contrast, float saturation) {
+        hdr_paper_white_ = paper_white;
+        hdr_peak_nits_ = peak_nits;
+        hdr_contrast_ = contrast;
+        hdr_saturation_ = saturation;
+        hdr_tuned_ = true;
+    }
 
     uint32_t swap_modes() const override { return modes_; }
     bool set_swap(uint32_t swap) override;
@@ -157,6 +176,11 @@ class SwapchainTarget final : public PresentTarget {
     uint32_t modes_ = 0;
     bool shown_ = false;    // the last present showed an image
     uint64_t failures_ = 0; // presents failed in a row
+    bool hdr_tuned_ = false;
+    float hdr_paper_white_ = 220.0f;
+    float hdr_peak_nits_ = 800.0f;
+    float hdr_contrast_ = 0.35f;
+    float hdr_saturation_ = 0.25f;
 };
 
 } // namespace sonar

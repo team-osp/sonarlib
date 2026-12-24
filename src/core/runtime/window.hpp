@@ -568,6 +568,10 @@ class WindowSystem {
     uint32_t effect_debug_view_ = 0;                   // sonar.video.effect_debug_view
     bool effect_no_dither_ = false;                    // sonar.video.effect_no_dither
     bool hdr_ = false;                                 // sonar.video.hdr
+    uint32_t hdr_paper_white_ = 220;                   // sonar.video.hdr_paper_white
+    uint32_t hdr_peak_brightness_ = 800;               // sonar.video.hdr_peak_brightness
+    uint32_t hdr_contrast_ = 35;                       // sonar.video.hdr_contrast
+    uint32_t hdr_vibrancy_ = 25;                       // sonar.video.hdr_vibrancy
     uint32_t lighting_ = 0;                            // the lighting settings, as Followed has them
     sl_shadows shadows_ = SL_SHADOWS_OFF;              // sonar.video.shadows
     sl_reflections reflections_ = SL_REFLECTIONS_OFF;  // sonar.video.reflections

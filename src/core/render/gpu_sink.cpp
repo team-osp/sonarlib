@@ -2198,6 +2198,16 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // the bound window's image where it may be. Main thread.
     bool draw_image(gpu::CommandBuffer* cmd, gpu::Texture* image, gpu::Texture* target, uint32_t width, uint32_t height,
                     bool follows, gpu::HdrMode hdr) override;
+    void set_hdr_mode(gpu::HdrMode hdr) override {
+        hdr_mode_ = hdr;
+        if (hdr == gpu::HdrMode::none && post_)
+            post_->release_hdr_overlay();
+    }
+    void set_hdr_params(float paper_white, float peak_nits, float ui_paper_white = 0.0f, float contrast = 0.35f,
+                        float saturation = 0.25f) override {
+        if (post_)
+            post_->set_hdr_params(paper_white, peak_nits, ui_paper_white, contrast, saturation);
+    }
     // The overlay's canvas for this present, when its stream reads what is under it: draw_image and the 2D layer draw
     // into it, and the overlay copies it into target. Main thread.
     gpu::Texture* canvas(gpu::Texture* target, uint32_t width, uint32_t height) override;
@@ -4441,6 +4451,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // way at the first present that draws them, again when that size changes, and released as reflections turn off.
     uint32_t reflections_ = 0;
     uint32_t reflections_asked_ = 0;
+    gpu::HdrMode hdr_mode_ = gpu::HdrMode::none;
     // Game thread: the reflections the player chose as the submit ran (window_reflections_chosen), which the next
     // present takes; classified claims their pipelines for the frame, so that present draws them as a start's does.
     uint32_t reflections_chosen_ = 0;
@@ -16013,6 +16024,31 @@ gpu::Texture* GpuSink::canvas(gpu::Texture* target, uint32_t width, uint32_t hei
 }
 
 void GpuSink::draw_over(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
+    if (hdr_mode_ != gpu::HdrMode::none && post_) {
+        // Draw the game's 2D layer (HUD, title logo) directly into the HDR target so all game content stays in HDR.
+        draw_layer(cmd, target, width, height);
+#if SONAR_WITH_UI
+        // Render only the Sonarlib UI into the SDR rgba8_unorm overlay target and composite it cleanly over HDR.
+        if (ui_) {
+            if (gpu::Texture* overlay = post_->hdr_overlay_target(width, height)) {
+                gpu::RenderPassDesc clear_desc{};
+                clear_desc.color[0].texture = overlay;
+                clear_desc.color[0].load = gpu::LoadOp::clear;
+                clear_desc.color[0].store = gpu::StoreOp::store;
+                clear_desc.color[0].clear = {0.0f, 0.0f, 0.0f, 0.0f};
+                clear_desc.color[0].cycle = true;
+                clear_desc.color_count = 1;
+                if (gpu::RenderPass* clear_pass = device_->begin_render_pass(cmd, clear_desc))
+                    device_->end_render_pass(clear_pass);
+                ui_->draw_over(cmd, overlay, width, height);
+                if (post_->composite_hdr_overlay(cmd, overlay, target, width, height, hdr_mode_))
+                    return;
+            }
+            ui_->draw_over(cmd, target, width, height);
+        }
+#endif
+        return;
+    }
 #if SONAR_WITH_UI
     // The 2D layer goes under the overlay, into its canvas when it has one.
     draw_layer(cmd, ui_ && ui_->bound_canvas() ? ui_->bound_canvas() : target, width, height);
