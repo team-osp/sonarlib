@@ -94,7 +94,9 @@ float4 surrounding_filtered(float3 lookup, float roughness) {
 // marching on very rough surfaces (> 0.65) where probe mips dominate.
 float4 surrounded(float3 origin, float3 direction, float roughness, float noise) {
     float3 lookup = direction;
-    if (roughness <= 0.65) {
+    // Match effects_reflect_rays.frag (sample_miss_linear): on curved or rough surfaces (> 0.25), skip the noisy
+    // parallax march and use a clean prefiltered trilinear probe lookup to avoid hit/miss flickering.
+    if (roughness <= 0.25) {
         const uint steps = max(20u, uint(surround.y * (1.0 - 0.35 * roughness)));
         const float min_t = max(length(origin) * (2.5 / max(surround.w, 1.0)), 0.05);
         const float max_t = max(min_t * 2.0, surround.x);
@@ -186,12 +188,13 @@ float4 marched(float3 start, float3 ray, float distance, float roughness, float 
     if (!landed.inside)
         return 0.0;
     const float3 seen = decode_srgb(kept_color.SampleLevel(kept_color_sampler, landed.at, 0.0).rgb);
-    // Faded where the ray nears the kept view's edges, over its outer twelfth as pso-rewritten fades it, or the end of
-    // its length.
+    // Faded where the ray nears the kept view's edges or the end of its length, and tapered gently on rougher curved
+    // metal so binary SSR hit/miss transitions blend smoothly into the prefiltered probe instead of flickering.
     const float2 ndc = (landed.at - screen.yw) / screen.xz;
-    const float edge = saturate(min(1.0 - abs(ndc.x), 1.0 - abs(ndc.y)) * 6.0);
-    const float along = saturate((high / max(reach, 1e-6) - 0.7) / 0.3);
-    const float share = edge * (1.0 - along * along * (3.0 - 2.0 * along));
+    const float edge = saturate(min(1.0 - abs(ndc.x), 1.0 - abs(ndc.y)) * 4.0);
+    const float along = saturate((high / max(reach, 1e-6) - 0.65) / 0.35);
+    const float rough_fade = 1.0 - smoothstep(0.45, 0.78, roughness);
+    const float share = edge * (1.0 - along * along * (3.0 - 2.0 * along)) * rough_fade;
     return float4(seen * share, share);
 }
 

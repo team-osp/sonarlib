@@ -4939,7 +4939,8 @@ Value FragmentLowering::reflected(Value color) {
             if (has_ripple_ && reflect_relieved_) {
                 moved = g_.add(moved, relief_move[k]);
             }
-            mirror_place[k] = g_.add(mirror_place[k], g_.clamp(moved, g_.cf(-max_shift), g_.cf(max_shift)));
+            mirror_place[k] = g_.clamp(g_.add(mirror_place[k], g_.clamp(moved, g_.cf(-max_shift), g_.cf(max_shift))),
+                                       zero, one);
         }
     }
     const Value base_at = g_.construct({base_place[0], base_place[1]});
@@ -4951,19 +4952,10 @@ Value FragmentLowering::reflected(Value color) {
     const Value mirrored = g_.sample_level(reflect_texture_slot, mirror_at, mirror_level);
 
     // Off the plane, what the reflected ray met in the scene (effects_reflect.frag / effects_reflect_rays.frag):
-    // its linear radiance times its share, then the share. Sharp surfaces with an indirect stage ripple (ripple())
-    // offset their read by the material's own displacement; rough surfaces read at base_at.
+    // its linear radiance times its share, then the share. Sample at base_at on the half-res reflection target so
+    // ripple displacement never drags empty or neighboring wall/corner pixels across water edges.
     const Value march_level = rough ? g_.mul(blur2, g_.extract(row(reflect_trace_row), 1)) : zero;
-    Value march_at = base_at;
-    if (!rough && (has_ripple_ || reflect_relieved_)) {
-        const Value dm_u = g_.sub(mirror_place[0], base_place[0]);
-        const Value dm_v = g_.sub(mirror_place[1], base_place[1]);
-        const Value off_u = g_.mul(dm_u, g_.cf(0.75f));
-        const Value off_v = g_.mul(dm_v, g_.cf(0.75f));
-        const Value m_u = g_.add(base_place[0], off_u);
-        const Value m_v = g_.add(base_place[1], off_v);
-        march_at = g_.construct({m_u, m_v});
-    }
+    const Value march_at = base_at;
     const Value marched = g_.sample_level(march_result_slot, march_at, march_level);
     const Value seen_share = g_.extract(marched, 3);
     // Recover rough mip edge coverage eroded by box-filtering empty (0,0,0,0) non-reflective neighbors.

@@ -106,8 +106,8 @@ float4 main(FullscreenVertex v) : SV_Target0 {
     const float3 mean = m1 * inv_n;
     const float3 sigma = sqrt(max(m2 * inv_n - mean * mean, 0.0));
     const float motion = saturate((length(t - float2(q)) - 0.05) * 0.5);
-    const float3 base_lo = max(least, mean - 1.5 * sigma);
-    const float3 base_hi = min(most, mean + 1.5 * sigma);
+    const float3 base_lo = max(least, mean - 2.0 * sigma);
+    const float3 base_hi = min(most, mean + 2.0 * sigma);
     const float3 margin = max(2.5 * sigma, 0.035 * mean + 0.012);
     const float3 move_lo = max(min(least, mean - margin), 0.0);
     const float3 move_hi = max(most, mean + margin);
