@@ -33,6 +33,31 @@ jobs:
     steps:
       - run: echo "Fork PR CI approved by maintainer"
 
+  # Advisory formatting check: runs clang-format 23 on every push and PR, printing the exact diff on mismatch
+  # without blocking CI while contributors adopt clang-format 23.
+  format:
+    name: Format (clang-format 23)
+    needs: [approve-pr]
+    if: ${{ always() && (needs.approve-pr.result == 'success' || needs.approve-pr.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang-format 23
+        run: |
+          python3 -m venv /tmp/clang-format-venv
+          /tmp/clang-format-venv/bin/pip install --no-cache-dir 'clang-format>=23,<24'
+          /tmp/clang-format-venv/bin/clang-format --version
+      - name: Check formatting
+        run: |
+          if ! cmake -DGIT=git -DCLANG_FORMAT=/tmp/clang-format-venv/bin/clang-format -DSOURCE_DIR="$PWD" -P cmake/scripts/check_format.cmake; then
+            echo "::warning::Formatting differs from clang-format 23 (.clang-format). Install with 'pip install clang-format>=23,<24' and run 'clang-format -i <files>', or apply the diff below."
+            git -c core.quotePath=false ls-files -z -- '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' '*.inl' ':(exclude)third_party/**' \
+              | xargs -0 /tmp/clang-format-venv/bin/clang-format -i
+            git diff
+            exit 1
+          fi
+
   # Lightweight integration check: runs on staging PRs, staging pushes, and full gates.
   linux-gcc:
     name: Linux (ci-gcc)
