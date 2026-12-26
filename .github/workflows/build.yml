@@ -105,7 +105,7 @@ jobs:
           cmake --build --preset ci-gcc --parallel
           ccache -s
       - name: Test
-        run: ctest --preset ci-gcc --output-on-failure --parallel
+        run: CTEST_PARALLEL_LEVEL=$(nproc) cmake --build --preset ci-gcc --target check-tests
       - name: Install stage
         if: >-
           (github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) ||
@@ -177,7 +177,7 @@ jobs:
           cmake --build --preset ci-clang --parallel
           ccache -s
       - name: Test
-        run: ctest --preset ci-clang --output-on-failure --parallel
+        run: CTEST_PARALLEL_LEVEL=$(nproc) cmake --build --preset ci-clang --target check-tests
       - name: Install stage
         run: cmake --install build/ci-clang --prefix build/install-ci-clang
       - name: Upload package artifact
@@ -268,8 +268,10 @@ jobs:
         with:
           msystem: CLANG64
           update: true
+          cache: true
           install: >-
             git
+            mingw-w64-clang-x86_64-ccache
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-clang-libs
             mingw-w64-clang-x86_64-cmake
@@ -277,8 +279,21 @@ jobs:
             mingw-w64-clang-x86_64-python
             mingw-w64-clang-x86_64-glslang
             mingw-w64-clang-x86_64-spirv-tools
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: sonarlib-windows-clang-ccache-${{ github.sha }}
+          restore-keys: |
+            sonarlib-windows-clang-ccache-
       - name: Configure
         shell: msys2 {0}
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_MAXSIZE: 1G
         run: |
           /clang64/bin/python3.exe -c "import clang.cindex as ci; ci.Index.create(); print('libclang OK')"
           DXC_ARG=()
@@ -292,13 +307,25 @@ jobs:
           if [ -n "$DXC_WIN" ]; then
             DXC_ARG=("-DSONAR_DXC_EXECUTABLE=$(cygpath -m "$DXC_WIN")")
           fi
-          cmake --preset ci-windows-clang -DPython3_EXECUTABLE=/clang64/bin/python3.exe "${DXC_ARG[@]}"
+          cmake --preset ci-windows-clang \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DPython3_EXECUTABLE=/clang64/bin/python3.exe "${DXC_ARG[@]}"
       - name: Build
         shell: msys2 {0}
-        run: cmake --build --preset ci-windows-clang --parallel
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          CCACHE_MAXSIZE: 1G
+        run: |
+          ccache -z
+          cmake --build --preset ci-windows-clang --parallel
+          ccache -s
       - name: Test
         shell: msys2 {0}
-        run: ctest --preset ci-windows-clang --output-on-failure --parallel
+        run: CTEST_PARALLEL_LEVEL=$(nproc) cmake --build --preset ci-windows-clang --target check-tests
       - name: Install stage
         shell: msys2 {0}
         run: cmake --install build/ci-windows-clang --prefix build/install-windows-clang

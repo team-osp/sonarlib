@@ -1847,8 +1847,8 @@ void Classes::classify(Frame& f, Resources& r) {
         const bool cut_or_gap = entry.inserted || s.view_cut[v] || m.seen + 1 != frame;
         s.view_fresh[v] = cut_or_gap || added_new;
         s.effect_fresh[v] = cut_or_gap || improved_new;
-        s.view_moved[v] = !entry.inserted && m.seen + 1 == frame &&
-                          differs(camera, m.camera, 3, move_tolerance(camera, m.camera, 3));
+        s.view_moved[v] =
+            !entry.inserted && m.seen + 1 == frame && differs(camera, m.camera, 3, move_tolerance(camera, m.camera, 3));
         std::memcpy(m.camera, camera, sizeof camera);
         m.seen = frame;
     }
@@ -2006,8 +2006,7 @@ void Classes::classify(Frame& f, Resources& r) {
                     // when sorted or culled, either t was already occupied by that mesh last frame or none of the
                     // instances at m.t left it on this frame — neither indicates an object genuinely moving.
                     const bool previous = !entry.inserted && m.seen + 1 == frame;
-                    const bool raw_moved =
-                        previous && !s.view_cut[v] && differs(t, m.t, 3, move_tolerance(t, m.t, 3));
+                    const bool raw_moved = previous && !s.view_cut[v] && differs(t, m.t, 3, move_tolerance(t, m.t, 3));
                     bool shifted = false;
                     if (raw_moved && xf->id != 0 && !own && s.mesh_places_prev_frame + 1 == frame) {
                         if (mesh_place_count(s.mesh_places_prev, d.mesh.id, t) > 0) {

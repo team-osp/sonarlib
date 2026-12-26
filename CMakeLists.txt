@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.25)
-project(sonarlib VERSION 0.4.0 LANGUAGES C CXX)
+project(sonarlib VERSION 0.4.1 LANGUAGES C CXX)
 
 include(TestBigEndian)
 test_big_endian(SONAR_HOST_BIG_ENDIAN)

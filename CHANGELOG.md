@@ -5,6 +5,24 @@ All notable changes to sonarlib are recorded here. The format follows
 [semantic versioning](https://semver.org). Before 1.0, a minor release may change the API and the ABI; each such
 change is listed with what callers have to do.
 
+## [0.4.1] - 2026-12-26
+
+### Added
+
+- Pointer/wheel input hooks and relative mouse mode API (`include/sonar/window.h`).
+- Advisory `clang-format` 23 CI job, staging CI tiers, and `check-tests` verification in CI.
+
+### Fixed
+
+- SDL3 D3D12 GPU descriptor heap overflow crash (bundled SDL3 patch `0005`).
+- Water edge ghosting, reflection probe ghosting/resolution/foreground leaks, and reflective metal SSR/bounce flicker.
+- Scale-aware translation tolerance for distant static world geometry to avoid shadow roundoff jitter.
+- `SL_DRAW_SMOOTH_2D` id-join matching now requires `near_meshes()`.
+- Avoid reloading texture packs when opening the overlay Mods tab; fix Players UI em-dash and PlayStation default
+  mapping.
+- Windows CLANG64 build/test compatibility, Windows `WSAPoll` concurrent close race, `shadows_test` `exp2` ULP
+  tolerance, and `core_input` / `core_runtime` timing flakes.
+
 ## [0.4.0] - 2026-12-19
 
 The work since 0.3.1 built what a second game's port, Phantasy Star Online Episode I & II Plus, needed into the
