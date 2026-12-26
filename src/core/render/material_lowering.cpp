@@ -4939,8 +4939,8 @@ Value FragmentLowering::reflected(Value color) {
             if (has_ripple_ && reflect_relieved_) {
                 moved = g_.add(moved, relief_move[k]);
             }
-            mirror_place[k] = g_.clamp(g_.add(mirror_place[k], g_.clamp(moved, g_.cf(-max_shift), g_.cf(max_shift))),
-                                       zero, one);
+            mirror_place[k] =
+                g_.clamp(g_.add(mirror_place[k], g_.clamp(moved, g_.cf(-max_shift), g_.cf(max_shift))), zero, one);
         }
     }
     const Value base_at = g_.construct({base_place[0], base_place[1]});
