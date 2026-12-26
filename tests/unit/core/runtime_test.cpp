@@ -649,13 +649,17 @@ TEST_CASE("host time paces ticks and blocks around every sleep") {
         REQUIRE_EQ(runtime.wait_tick(&tick), SL_OK);
         CHECK(runtime.now() >= tick.wall_ns);
     }
+    CHECK_EQ(hooks.tick_count, 6);
     uint64_t count = 0;
     REQUIRE_EQ(runtime.wait_retrace(&count), SL_OK);
     CHECK(count >= 12);
     runtime.stop();
     CHECK(hooks.blocks.load() > 0);
     CHECK_EQ(hooks.blocks.load(), hooks.unblocks.load());
-    CHECK_EQ(hooks.tick_count, 6);
+    // If tick 5 begins a retrace period late, its second retrace fires inside begin_tick() and wait_retrace() begins
+    // tick 6 for the next retrace.
+    CHECK_EQ(hooks.tick_count, static_cast<int>(runtime.tick_count()));
+    CHECK(hooks.tick_count <= 7);
 }
 
 TEST_CASE("the C API runs the tick boundary's work") {

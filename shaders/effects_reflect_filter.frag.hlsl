@@ -38,7 +38,7 @@ float4 main(FullscreenVertex v) : SV_Target0 {
 
     // Gaussian width grows smoothly with roughness so polished surfaces stay crisp while rougher brushed metal and
     // painted floors get clean, coherent GGX prefiltering.
-    const float sigma = 0.55 + 2.1 * rc;
+    const float sigma = 0.65 + 2.4 * rc;
     const float inv_2s2 = 0.5 / (sigma * sigma);
     const float inv_dc = 1.0 / dc;
 
@@ -63,10 +63,10 @@ float4 main(FullscreenVertex v) : SV_Target0 {
         const float nq_len = length(fq.xyz);
         const float3 nq = nq_len > 1.0e-5 ? fq.xyz / nq_len : nc;
         const float nd = saturate(dot(nc, nq));
-        if (nd < 0.70)
+        if (nd < 0.55)
             continue;
         const float nd2 = nd * nd;
-        const float norm_w = nd2 * nd2 * nd2 * nd2 * nd2;
+        const float norm_w = nd2 * nd2;
         const float depth_w = 1.0 - smoothstep(0.025, 0.08, rel_d);
         const float rough_w = 1.0 - smoothstep(0.12, 0.30, abs(rq - rc));
         const float spatial_w = exp(-float(k * k) * inv_2s2);

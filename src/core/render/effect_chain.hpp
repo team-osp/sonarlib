@@ -156,8 +156,14 @@ class EffectChain {
     // prior irradiance and bounce history so the next frame takes the fresh probe at full weight.
     bool pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::Texture* color, gpu::Texture* depth,
                          bool depth_sampled, float near_plane, float far_plane, bool finish_cube, bool cut = false);
-    // The surroundings the last update drew, which march() and march_rays() read; null where there are none.
+    // Packs one rendered face (0..5) of the sky-only environment probe (SL_DRAW_CLASS_SKY) into sky_surround_, used
+    // by march_rays() so TLAS ray misses never sample foreground props, foliage, or glowing effects from the
+    // camera-centered full-scene probe.
+    bool pack_sky_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::Texture* color, float far_plane, bool finish_cube);
+    // The surroundings the last update drew, which march() reads; null where there are none.
     gpu::Texture* surroundings() const { return surround_valid_ ? surround_[surround_at_] : nullptr; }
+    // The sky-only surroundings the last probe drew, which march_rays() reads on miss; null where there are none.
+    gpu::Texture* sky_surroundings() const { return sky_surround_valid_ ? sky_surround_ : nullptr; }
     // The pre-convolved 3x2 linear hemispherical irradiance atlas (effects_probe_irradiance.frag); null when unready.
     gpu::Texture* irradiance() const { return irradiance_valid_ ? irradiance_[irradiance_at_] : nullptr; }
     // Unboosted physical cosine-weighted 3x2 linear irradiance atlas for Stage 3 effects; null when unready.
@@ -403,6 +409,9 @@ class EffectChain {
     gpu::Texture* surround_[2] = {};
     uint32_t surround_at_ = 0;
     bool surround_valid_ = false;
+    // Sky-only 3x2 probe atlas for ray-traced reflection misses (zero foreground parallax leaks).
+    gpu::Texture* sky_surround_ = nullptr;
+    bool sky_surround_valid_ = false;
     gpu::Shader* surround_shader_ = nullptr;
     gpu::GraphicsPipeline* surround_pipeline_ = nullptr;
     bool surround_failed_ = false;

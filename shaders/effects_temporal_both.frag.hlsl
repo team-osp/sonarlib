@@ -139,8 +139,8 @@ TemporalOut main(FullscreenVertex v) {
     const float3 b_mean = b_m1 * b_inv_n;
     const float3 b_sigma = sqrt(max(b_m2 * b_inv_n - b_mean * b_mean, 0.0));
     const float b_motion = saturate((length(t - float2(q)) - 0.05) * 0.5);
-    const float3 b_base_lo = max(b_least, b_mean - 1.5 * b_sigma);
-    const float3 b_base_hi = min(b_most, b_mean + 1.5 * b_sigma);
+    const float3 b_base_lo = max(b_least, b_mean - 2.0 * b_sigma);
+    const float3 b_base_hi = min(b_most, b_mean + 2.0 * b_sigma);
     const float3 b_margin = max(2.5 * b_sigma, 0.035 * b_mean + 0.012);
     const float3 b_move_lo = max(min(b_least, b_mean - b_margin), 0.0);
     const float3 b_move_hi = max(b_most, b_mean + b_margin);

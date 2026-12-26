@@ -693,6 +693,15 @@ bool differs(const float* a, const float* b, uint32_t n, float by) {
     return false;
 }
 
+// Scale-aware translation threshold: float32 view*model followed by inverse(view)*modelview introduces roundoff
+// proportional to the largest coordinate magnitude (e.g. ~1.2e-3 per ULP at |t| = 10000, exceeding moved_distance).
+float move_tolerance(const float* a, const float* b, uint32_t n) {
+    float peak = 0.0f;
+    for (uint32_t i = 0; i < n; ++i)
+        peak = std::max(peak, std::max(std::fabs(a[i]), std::fabs(b[i])));
+    return std::max(moved_distance, peak * 1e-6f);
+}
+
 // Whether b is within tolerance of a, relative to a's length, with a unit floor so camera-centered objects stay held.
 bool holds(const float (&a)[3], const float (&b)[3]) {
     const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
@@ -1009,14 +1018,15 @@ struct MeshPlace {
 };
 
 uint32_t mesh_place_count(const Vector<MeshPlace>& list, uint32_t mesh, const float (&t)[3]) {
-    const float min_x = t[0] - moved_distance;
-    const float max_x = t[0] + moved_distance;
+    const float tol = move_tolerance(t, t, 3);
+    const float min_x = t[0] - tol;
+    const float max_x = t[0] + tol;
     const MeshPlace* at = std::lower_bound(list.begin(), list.end(), mesh, [min_x](const MeshPlace& p, uint32_t m) {
         return p.mesh != m ? p.mesh < m : p.t[0] < min_x;
     });
     uint32_t total = 0;
     for (; at != list.end() && at->mesh == mesh && at->t[0] <= max_x; ++at)
-        if (!differs(t, at->t, 3, moved_distance))
+        if (!differs(t, at->t, 3, tol))
             total += at->count;
     return total;
 }
@@ -1837,7 +1847,8 @@ void Classes::classify(Frame& f, Resources& r) {
         const bool cut_or_gap = entry.inserted || s.view_cut[v] || m.seen + 1 != frame;
         s.view_fresh[v] = cut_or_gap || added_new;
         s.effect_fresh[v] = cut_or_gap || improved_new;
-        s.view_moved[v] = !entry.inserted && m.seen + 1 == frame && differs(camera, m.camera, 3, moved_distance);
+        s.view_moved[v] = !entry.inserted && m.seen + 1 == frame &&
+                          differs(camera, m.camera, 3, move_tolerance(camera, m.camera, 3));
         std::memcpy(m.camera, camera, sizeof camera);
         m.seen = frame;
     }
@@ -1995,7 +2006,8 @@ void Classes::classify(Frame& f, Resources& r) {
                     // when sorted or culled, either t was already occupied by that mesh last frame or none of the
                     // instances at m.t left it on this frame — neither indicates an object genuinely moving.
                     const bool previous = !entry.inserted && m.seen + 1 == frame;
-                    const bool raw_moved = previous && !s.view_cut[v] && differs(t, m.t, 3, moved_distance);
+                    const bool raw_moved =
+                        previous && !s.view_cut[v] && differs(t, m.t, 3, move_tolerance(t, m.t, 3));
                     bool shifted = false;
                     if (raw_moved && xf->id != 0 && !own && s.mesh_places_prev_frame + 1 == frame) {
                         if (mesh_place_count(s.mesh_places_prev, d.mesh.id, t) > 0) {

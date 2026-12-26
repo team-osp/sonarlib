@@ -1168,6 +1168,7 @@ struct PreparedBatch {
     gpu::GraphicsPipeline* surface = nullptr;
     bool mirrors = false;
     bool probe = false;
+    bool sky = false;
     bool mirror_normals = false;
     uint8_t reflects = 0;
     // Its draws are the HUD's, as the frame classes its first (SL_DRAW_CLASS_HUD): on the main target, drawn at the
@@ -9172,11 +9173,8 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
         surround_ = {};
     }
     // Full 6-face refresh on first frame, teleport/jump, far-plane change, or live draw-distance change; room
-    // transitions and doorway draw count shifts update smoothly incrementally (1 face/frame) instead of spiking all 6
+    // transitions and doorway draw count shifts update smoothly incrementally (2 faces/frame) instead of spiking all 6
     // faces in one frame.
-    const uint32_t max_draws = std::max(frame.draw_count, probe_.draws);
-    const uint32_t diff_draws =
-        frame.draw_count > probe_.draws ? frame.draw_count - probe_.draws : probe_.draws - frame.draw_count;
     const bool was_ready = probe_.ready;
     bool full_refresh = !probe_.ready || !surround_.kept || probe_.far <= 0.0 ||
                         std::fabs(reach.far - probe_.far) > 0.25 * std::max(reach.far, probe_.far) ||
@@ -9191,18 +9189,12 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
         if (!std::isfinite(move_dist) || move_dist > surround_jump * reach.far)
             full_refresh = true;
     }
-    // When completely stationary and the scene draw count hasn't shifted significantly, throttle probe face updates
-    // to every 3rd present after completing the current cube to save GPU & CPU cost with zero visual difference.
-    if (!full_refresh && probe_.next_face == 0 && move_dist < 0.0005 * reach.far &&
-        (max_draws == 0 || diff_draws * 16u <= max_draws)) {
-        if ((++probe_.idle_ticks % 3u) != 0u)
-            return;
-    } else {
-        probe_.idle_ticks = 0;
-    }
+    // Refresh all 6 cube faces every frame so the double-buffered surroundings atlas swaps on every present with
+    // zero lag during camera rotation or moving/animated scenes.
+    probe_.idle_ticks = 0;
     probe_.last_cut = full_refresh;
-    const uint32_t first_face = full_refresh ? 0u : probe_.next_face;
-    const uint32_t last_face = full_refresh ? 5u : probe_.next_face;
+    const uint32_t first_face = 0u;
+    const uint32_t last_face = 5u;
     if (full_refresh || probe_.next_face == 0)
         std::memcpy(probe_.pending_center, reach.camera, sizeof probe_.pending_center);
     const double (&center)[3] = probe_.pending_center;
@@ -9292,7 +9284,8 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
         return false;
     };
 
-    for (uint32_t face = first_face; face <= last_face; ++face) {
+    const bool render_sky_probe = reflections_ == SL_REFLECTIONS_RAYS || reflections_ == SL_REFLECTIONS_SCREEN;
+    const auto draw_probe_face = [&](uint32_t face, bool sky_only) -> bool {
         gpu::RenderPassDesc desc{};
         desc.color[0].texture = probe_.color;
         desc.color[0].load = gpu::LoadOp::clear;
@@ -9310,7 +9303,7 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
                       0};
         gpu::RenderPass* pass = device_->begin_render_pass(cmd, desc);
         if (!pass)
-            return;
+            return false;
         device_->set_viewport(
             pass, {0.0f, 0.0f, static_cast<float>(surround_side), static_cast<float>(surround_side), 0.0f, 1.0f});
         device_->set_scissor(pass, {0, 0, static_cast<int32_t>(surround_side), static_cast<int32_t>(surround_side)});
@@ -9340,12 +9333,12 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
                 const RecordCall& call = r.calls[k];
                 const PreparedBatch& entry = prepared.batches[call.batch];
                 const uint32_t run = std::max(call.run, 1u);
-                if (call.pass != 0 || !entry.probe || !entry.mirrored) {
+                if (call.pass != 0 || !entry.probe || !entry.mirrored || (sky_only && !entry.sky)) {
                     k += run - 1;
                     continue;
                 }
                 const MeshMirror& mesh = *entry.mesh;
-                if (!face_reaches(face, k, run, mesh)) {
+                if (!sky_only && !face_reaches(face, k, run, mesh)) {
                     k += run - 1;
                     continue;
                 }
@@ -9412,7 +9405,18 @@ void GpuSink::draw_probe(gpu::CommandBuffer* cmd, const sl_resolved_frame& frame
             }
         }
         device_->end_render_pass(pass);
+        return true;
+    };
+
+    for (uint32_t face = first_face; face <= last_face; ++face) {
         const bool finish = face == 5u;
+        if (render_sky_probe) {
+            if (!draw_probe_face(face, true))
+                return;
+            (void)effects_chain_->pack_sky_face(cmd, face, probe_.color, far_plane, finish);
+        }
+        if (!draw_probe_face(face, false))
+            return;
         if (!effects_chain_->pack_probe_face(cmd, face, probe_.color, probe_.depth, depth_sampled_, near_plane,
                                              far_plane, finish, full_refresh))
             return;
@@ -11736,6 +11740,7 @@ bool GpuSink::prepare_view(const Frame& frame, uint32_t v, uint8_t target, Prepa
             // overhangs) into the planar mirror; the oblique clip plane clips geometry coplanar with the mirror plane.
             batch->mirrors = reflecting && probe_seen;
             batch->probe = true;
+            batch->sky = order[head] < frame.classes.size() && frame.classes[order[head]].cls == SL_DRAW_CLASS_SKY;
             batch->mirrored = last_mirror;
             batch->mirror_normals = (mirror & own_made_normals) != 0;
         }

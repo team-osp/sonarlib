@@ -126,6 +126,24 @@ sl_result sl_window_set_input_hook(sl_window_input_fn fn, void* user) {
     return SL_OK;
 }
 
+sl_result sl_window_set_pointer_hook(sl_window_pointer_fn fn, void* user) {
+    if (!g_windows)
+        return SL_ERROR_NOT_INITIALIZED;
+    g_windows->set_pointer_hook(fn, user);
+    return SL_OK;
+}
+
+sl_result sl_window_set_wheel_hook(sl_window_wheel_fn fn, void* user) {
+    if (!g_windows)
+        return SL_ERROR_NOT_INITIALIZED;
+    g_windows->set_wheel_hook(fn, user);
+    return SL_OK;
+}
+
+sl_result sl_window_set_relative_mouse(sl_window window, int enabled) {
+    return g_windows ? g_windows->set_relative_mouse(window, enabled != 0) : SL_ERROR_NOT_INITIALIZED;
+}
+
 sl_result sl_window_toggle_fullscreen(void) {
     return g_windows ? g_windows->toggle_fullscreen_bound() : SL_ERROR_NOT_INITIALIZED;
 }

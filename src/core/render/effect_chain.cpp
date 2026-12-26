@@ -182,7 +182,8 @@ constexpr gpu::Format full_format = gpu::Format::rgba8_unorm;
 constexpr uint32_t most_level = 1280;   // the first level's longer side, at most
 constexpr float occlusion_keep = 0.85f; // the kept occlusion's share where the last present saw the surface
 constexpr float bounce_keep = 0.85f;    // responsive temporal bounce keep without forward-walk smear
-constexpr uint32_t surround_mips = 6u;  // 256 -> 128 -> 64 -> 32 -> 16 -> 8 per face (exact face-aligned 3x2 atlas)
+constexpr uint32_t surround_mips =
+    7u; // 512 -> 256 -> 128 -> 64 -> 32 -> 16 -> 8 per face (exact face-aligned 3x2 atlas)
 
 gpu::Texture* create_target(gpu::Device& device, gpu::Format format, uint32_t width, uint32_t height, const char* name,
                             uint32_t mip_levels = 1) {
@@ -501,6 +502,9 @@ void EffectChain::release_history() {
     }
     surround_at_ = 0;
     surround_valid_ = false;
+    device_.release(sky_surround_);
+    sky_surround_ = nullptr;
+    sky_surround_valid_ = false;
     for (gpu::Texture*& t : irradiance_) {
         device_.release(t);
         t = nullptr;
@@ -608,6 +612,49 @@ bool EffectChain::pack_probe_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::T
     return true;
 }
 
+bool EffectChain::pack_sky_face(gpu::CommandBuffer* cmd, uint32_t face, gpu::Texture* color, float far_plane,
+                                bool finish_cube) {
+    if (!ready_ || !color || face >= 6 || probe_pack_failed_)
+        return false;
+    if (!probe_pack_pipeline_) {
+        const sl_shader_blob_set* fs = sl_shader_blob_library_find(&builtin_shaders, "effects_probe_pack.frag");
+        probe_pack_shader_ = fs ? gpu::create_shader(device_, *fs) : nullptr;
+        gpu::GraphicsPipelineDesc d{};
+        d.vertex = vertex_shader_;
+        d.fragment = probe_pack_shader_;
+        d.rasterizer.cull = gpu::CullMode::none;
+        d.color_targets[0].format = bloom_format;
+        d.color_target_count = 1;
+        d.debug_name = "effects probe pack";
+        probe_pack_pipeline_ = probe_pack_shader_ ? device_.create_pipeline(d) : nullptr;
+        probe_pack_failed_ = probe_pack_pipeline_ == nullptr;
+    }
+    const uint32_t width = 3 * surround_side, height = 2 * surround_side;
+    if (probe_pack_pipeline_ && !sky_surround_)
+        sky_surround_ = create_target(device_, bloom_format, width, height, "effects sky surroundings", surround_mips);
+    if (!probe_pack_pipeline_ || !sky_surround_)
+        return false;
+    struct ProbePackUniforms {
+        float params[4];
+        float tile[4];
+    };
+    static_assert(sizeof(ProbePackUniforms) == 32);
+    const uint32_t ox = (face % 3u) * surround_side, oy = (face / 3u) * surround_side;
+    const ProbePackUniforms u{
+        {1.0f, far_plane, static_cast<float>(surround_most_distance), 0.0f},
+        {static_cast<float>(ox), static_cast<float>(oy), 1.0f / static_cast<float>(surround_side), 0.0f}};
+    const gpu::TextureSamplerBinding in[2] = {{color, linear_}, {color, point_}};
+    const gpu::Rect rect{static_cast<int32_t>(ox), static_cast<int32_t>(oy), static_cast<int32_t>(surround_side),
+                         static_cast<int32_t>(surround_side)};
+    if (!record(cmd, {sky_surround_, rect, face != 0, probe_pack_pipeline_, in, 2, &u, sizeof u}))
+        return false;
+    if (finish_cube) {
+        blit_pyramid(device_, cmd, sky_surround_, width, height, surround_mips, gpu::Filter::linear);
+        sky_surround_valid_ = true;
+    }
+    return true;
+}
+
 bool EffectChain::update_irradiance(gpu::CommandBuffer* cmd, bool cut, bool for_bounce, bool for_effects) {
     gpu::Texture* const around = surroundings();
     if (!around)
@@ -654,7 +701,7 @@ bool EffectChain::convolve_irradiance(gpu::CommandBuffer* cmd, gpu::Texture* aro
     const float blend = smooth ? 0.26f : 1.0f;
     gpu::Texture* const prev = smooth ? slots[at_idx] : around;
     const uint32_t around_mips = device_.texture_desc(around).mip_levels;
-    const float sample_mip = around_mips > 4u ? 4.0f : static_cast<float>(around_mips > 0u ? around_mips - 1u : 0u);
+    const float sample_mip = around_mips > 5u ? 5.0f : static_cast<float>(around_mips > 0u ? around_mips - 1u : 0u);
     const float encoded_mip = physical_unboosted ? -(sample_mip + 1.0f) : sample_mip;
     const float u[4] = {static_cast<float>(irradiance_side), 1.0f / static_cast<float>(irradiance_side), blend,
                         encoded_mip};
@@ -768,7 +815,8 @@ bool EffectChain::march(gpu::CommandBuffer* cmd, gpu::Texture* into, gpu::Textur
     device_.set_scissor(pass, rect);
     // The surroundings, or the kept color in their place where there are none, which the block then leaves unread.
     // On frame 1 before kept history exists, bind surroundings in the unread kept slots (trace.x == 0 skips them).
-    gpu::Texture* const around = surroundings() ? surroundings() : history_.color;
+    gpu::Texture* const around =
+        sky_surroundings() ? sky_surroundings() : (surroundings() ? surroundings() : history_.color);
     gpu::Texture* const kept_c = has_history ? history_.color : around;
     gpu::Texture* const kept_w = has_history ? history_.w : around;
     const gpu::TextureSamplerBinding textures[5] = {
@@ -845,7 +893,8 @@ bool EffectChain::march_rays(gpu::CommandBuffer* cmd, const sl_shader_blob_set* 
     device_.bind_pipeline(pass, rays_);
     device_.set_viewport(pass, {0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 1.0f, 1.0f});
     device_.set_scissor(pass, rect);
-    gpu::Texture* const around = surroundings() ? surroundings() : history_.color;
+    gpu::Texture* const around =
+        sky_surroundings() ? sky_surroundings() : (surroundings() ? surroundings() : history_.color);
     const gpu::TextureSamplerBinding textures[5] = {
         {eye, point_}, {face, point_}, {history_.color, linear_}, {rays.copies, repeat_}, {around, linear_}};
     device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, textures, 5);

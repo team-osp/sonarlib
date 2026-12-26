@@ -1413,6 +1413,12 @@ void WindowSystem::shutdown() {
     mods_ = 0;
     hook_ = nullptr;
     hook_user_ = nullptr;
+    pointer_hook_ = nullptr;
+    pointer_hook_user_ = nullptr;
+    wheel_hook_ = nullptr;
+    wheel_hook_user_ = nullptr;
+    relative_mouse_ = false;
+    relative_mouse_applied_ = false;
     platform::shutdown();
     default_gpu_ = image_device_ = nullptr;
     image_ = nullptr;
@@ -2019,10 +2025,18 @@ void WindowSystem::tell(Device& d, const Held& target, uint64_t time_ns) {
 
 void WindowSystem::update_pointer() {
     bool hide = false;
+    bool want_relative = false;
     if (const Window* w = windows_.get(bound_); w && !w->is_virtual && wants_ == 0) {
         platform::WindowState state;
         hide = platform::window_state(w->id, &state) && state.mode != platform::WindowMode::windowed;
+        want_relative = relative_mouse_;
     }
+    if (const Window* w = windows_.get(bound_); w && !w->is_virtual && want_relative != relative_mouse_applied_) {
+        relative_mouse_applied_ = want_relative;
+        platform::set_relative_mouse(w->id, want_relative);
+    }
+    if (want_relative)
+        hide = true;
     if (hide != pointer_hidden_) {
         pointer_hidden_ = hide;
         platform::show_pointer(!hide);
@@ -2087,10 +2101,14 @@ sl_result WindowSystem::pump() {
                     mods_ = 0;
                 sl_ui_event ui{};
                 if (e.kind == platform::EventKind::pointer) {
+                    if ((wants_ & SL_UI_WANTS_MOUSE) == 0 && pointer_hook_ != nullptr)
+                        pointer_hook_(pointer_hook_user_, e.x, e.y, e.dx, e.dy);
                     ui.type = SL_UI_EVENT_MOUSE_MOVE;
                     ui.x = e.x;
                     ui.y = e.y;
                 } else if (e.kind == platform::EventKind::wheel) {
+                    if ((wants_ & SL_UI_WANTS_MOUSE) == 0 && wheel_hook_ != nullptr)
+                        wheel_hook_(wheel_hook_user_, e.x, e.y);
                     ui.type = SL_UI_EVENT_MOUSE_WHEEL;
                     ui.x = -e.x; // the overlay's x is positive left
                     ui.y = e.y;
@@ -2649,6 +2667,25 @@ bool WindowSystem::followed(Followed* out) const {
 void WindowSystem::set_input_hook(sl_window_input_fn fn, void* user) {
     hook_ = fn;
     hook_user_ = fn ? user : nullptr;
+}
+
+void WindowSystem::set_pointer_hook(sl_window_pointer_fn fn, void* user) {
+    pointer_hook_ = fn;
+    pointer_hook_user_ = fn ? user : nullptr;
+}
+
+void WindowSystem::set_wheel_hook(sl_window_wheel_fn fn, void* user) {
+    wheel_hook_ = fn;
+    wheel_hook_user_ = fn ? user : nullptr;
+}
+
+sl_result WindowSystem::set_relative_mouse(sl_window window, bool enabled) {
+    const Window* w = windows_.get(window);
+    if (!w)
+        return SL_ERROR_NOT_FOUND;
+    relative_mouse_ = enabled;
+    update_pointer();
+    return SL_OK;
 }
 
 sl_result WindowSystem::toggle_fullscreen_bound() {

@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -2572,7 +2573,7 @@ TEST_CASE("the main side and the game side run on different threads") {
     constexpr uint64_t events = 20000;
     std::atomic<uint64_t> produced{0};
     std::atomic<bool> done{false};
-    uint64_t pressed = 0;
+    std::atomic<uint64_t> pressed{0};
 
     std::thread game([&] {
         while (!done.load(std::memory_order_acquire)) {
@@ -2581,7 +2582,7 @@ TEST_CASE("the main side and the game side run on different threads") {
             rig.in.begin_tick(now);
             sl_input_state s{};
             (void)rig.in.read(0, SL_INPUT_VIEW_TICK, &s);
-            pressed += s.pressed ? 1 : 0;
+            pressed.fetch_add(s.pressed ? 1 : 0, std::memory_order_relaxed);
             (void)rig.in.rumble(0, (now & 1) ? SL_INPUT_RUMBLE_START : SL_INPUT_RUMBLE_STOP);
         }
     });
@@ -2592,9 +2593,14 @@ TEST_CASE("the main side and the game side run on different threads") {
         if (i % 64 == 0)
             rig.in.update();
     }
+    // Give the game thread a chance to run before stopping it: on a loaded CI worker, done can be set before the
+    // thread is ever scheduled, making the check below flake even though the handoff itself works.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (pressed.load(std::memory_order_relaxed) == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
     done.store(true, std::memory_order_release);
     game.join();
-    CHECK(pressed > 0);
+    CHECK(pressed.load(std::memory_order_relaxed) > 0);
 
     // Everything sent arrives.
     for (int i = 0; i < 8; ++i) {

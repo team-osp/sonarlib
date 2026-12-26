@@ -171,6 +171,9 @@ class WindowSystem {
 
     // sl_window_set_input_hook and sl_window_toggle_fullscreen.
     void set_input_hook(sl_window_input_fn fn, void* user);
+    void set_pointer_hook(sl_window_pointer_fn fn, void* user);
+    void set_wheel_hook(sl_window_wheel_fn fn, void* user);
+    sl_result set_relative_mouse(sl_window window, bool enabled);
     sl_result toggle_fullscreen_bound();
     // sl_window_settings_bind.
     sl_result settings_bind(sl_window window);
@@ -521,6 +524,12 @@ class WindowSystem {
     bool fullscreen_keys_ = true;       // no SL_WINDOW_INIT_NO_FULLSCREEN_KEYS
     sl_window_input_fn hook_ = nullptr; // sl_window_set_input_hook's
     void* hook_user_ = nullptr;
+    sl_window_pointer_fn pointer_hook_ = nullptr;
+    void* pointer_hook_user_ = nullptr;
+    sl_window_wheel_fn wheel_hook_ = nullptr;
+    void* wheel_hook_user_ = nullptr;
+    bool relative_mouse_ = false;
+    bool relative_mouse_applied_ = false;
     sl_window bound_ = {0};    // settings_bind's window
     sl_window remember_ = {0}; // the last window created with SL_WINDOW_REMEMBER
     // What the sonar.window settings hold, as create read them and remember_place last set them, and the display
