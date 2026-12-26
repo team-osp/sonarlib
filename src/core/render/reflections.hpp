@@ -234,7 +234,7 @@ bool march_uniforms(const ScreenHistory& history, const sl_mat34& view, MarchUni
 // and takes what the kept scene shows, and the rest from the surroundings before it, each of its points found again
 // from the new center by its distance. A reflected ray the march does not land is followed through their distances
 // (pso-rewritten's probeReflection, a parallax without authored volumes).
-constexpr uint32_t surround_side = 256;
+constexpr uint32_t surround_side = 512;
 // Steps a ray is followed through the surroundings, fewer on a rougher surface as the march's.
 constexpr float surround_steps = 48.0f;
 // How often they are updated while the kept camera holds still, in presents: once it moves or turns, at each.
