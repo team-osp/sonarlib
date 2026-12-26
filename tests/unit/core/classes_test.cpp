@@ -4518,3 +4518,30 @@ TEST_CASE("fade_lights preserves brightness across pre-scene view index shifts a
     CHECK_EQ(right_hits, 0u);
     classes_want(classes_want_goldens | classes_want_lights, false);
 }
+
+TEST_CASE("classes: static world far from origin stays static under float32 roundoff") {
+    Scene scene("classes_distant_origin_static");
+    classes_want(classes_want_shadows, true);
+    const sl_mesh room = make_mesh(cube_desc());
+    const sl_material opaque = make_material(SL_BLEND_OPAQUE);
+
+    // At |t| = 10000, one float32 ULP is ~1.19e-3 (> moved_distance = 1e-3). Slight camera-induced wobble from
+    // inverse(view) * modelview must not promote static prelit room geometry to moving shadow casters, while a
+    // genuine move above the scale-aware tolerance must still cast.
+    const float xs[4] = {-10000.0f, -10000.002f, -9999.998f, -9999.95f};
+    for (int tick = 0; tick < 4; ++tick) {
+        Recorder r;
+        const sl_view w = r.view(world_view(0.0f));
+        const sl_xform xf[1] = {r.place(xid(910), xs[tick])};
+        r.draw_at(0, w, draw_of(room, opaque, xf, 1));
+        r.submit();
+        if (tick < 3) {
+            CHECK_EQ(r.f->classes[0].flags & f_static, f_static);
+            CHECK_EQ(r.f->classes[0].flags & f_casts, 0u);
+        } else {
+            CHECK_EQ(r.f->classes[0].flags & f_static, 0u);
+            CHECK_EQ(r.f->classes[0].flags & f_casts, f_casts);
+        }
+    }
+    classes_want(classes_want_shadows, false);
+}
