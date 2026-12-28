@@ -834,7 +834,12 @@ class SdlDevice final : public Device {
     }
     bool supports_hdr(void* native) const override {
         const Window* w = find(static_cast<SDL_Window*>(native));
-        return w && (w->supports_hdr_ext || w->supports_hdr10);
+        if (!w || (!w->supports_hdr_ext && !w->supports_hdr10))
+            return false;
+        const SDL_PropertiesID props = SDL_GetWindowProperties(w->window);
+        if (props && SDL_HasProperty(props, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN))
+            return SDL_GetBooleanProperty(props, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
+        return true;
     }
     bool set_hdr(void* native, bool on) override {
         Window* w = find(static_cast<SDL_Window*>(native));
@@ -867,6 +872,38 @@ class SdlDevice final : public Device {
     HdrMode hdr_mode(void* native) const override {
         const Window* w = find(static_cast<SDL_Window*>(native));
         return w ? w->hdr : HdrMode::none;
+    }
+    bool hdr_params(void* native, float* paper_white, float* peak_nits) const override {
+        const Window* w = find(static_cast<SDL_Window*>(native));
+        if (!w)
+            return false;
+        const SDL_PropertiesID props = SDL_GetWindowProperties(w->window);
+        if (!props)
+            return false;
+        const float white_scale = SDL_GetFloatProperty(props, SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 0.0f);
+        const float headroom = SDL_GetFloatProperty(props, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.0f);
+#if defined(_WIN32)
+        if (!(white_scale > 0.0f))
+            return false;
+        // On Windows/scRGB SDL reports SDR white relative to 80 nits (e.g. 6.0 for 480 nits) and headroom as
+        // peak_nits / sdr_white_nits.
+        const float pw = std::clamp(white_scale * 80.0f, 80.0f, 1000.0f);
+#else
+        (void)white_scale;
+        const float pw = 220.0f;
+#endif
+        const float pk = headroom >= 1.0f ? std::max(pw * headroom, pw) : std::max(800.0f, pw);
+        static bool logged = false;
+        if (!logged) {
+            SL_INFO(log_module, "hdr_params: white_scale=%.3f headroom=%.3f paper_white=%.1f peak_nits=%.1f",
+                    white_scale, headroom, pw, pk);
+            logged = true;
+        }
+        if (paper_white)
+            *paper_white = pw;
+        if (peak_nits)
+            *peak_nits = pk;
+        return true;
     }
     Format swapchain_format(void* native) const override {
         const Window* w = find(static_cast<SDL_Window*>(native));

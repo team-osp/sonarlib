@@ -62,9 +62,10 @@ struct HdrUniforms {
     uint32_t mode;
     float paper_white;
     float peak_nits;
-    float pad0;
+    float overlay_mode;
     float source[2];
-    float pad1[2];
+    float contrast;
+    float saturation;
 };
 static_assert(sizeof(HdrUniforms) == 32);
 
@@ -108,10 +109,13 @@ Filter filter(sl_upscale upscale) {
 } // namespace
 
 PostChain::~PostChain() {
+    release_hdr_overlay();
     release_intermediates();
     release_smaa();
     device_.release(smaa_area_);
     device_.release(smaa_search_);
+    for (gpu::GraphicsPipeline* p : hdr_overlay_pipelines_)
+        device_.release(p);
     for (auto& stage : pipelines_)
         for (gpu::GraphicsPipeline* p : stage)
             device_.release(p);
@@ -176,6 +180,90 @@ gpu::GraphicsPipeline* PostChain::pipeline(Stage stage, gpu::Format format) {
         fail("the GPU sink's post chain cannot create a pipeline for a window's format: it shows the target bilinear");
     }
     return pipelines_[stage][f];
+}
+
+gpu::GraphicsPipeline* PostChain::hdr_overlay_pipeline(gpu::Format format) {
+    const auto f = static_cast<uint32_t>(format);
+    if (format == gpu::Format::invalid || f >= format_count || hdr_overlay_pipeline_failed_[f])
+        return nullptr;
+    if (hdr_overlay_pipelines_[f])
+        return hdr_overlay_pipelines_[f];
+    gpu::GraphicsPipelineDesc d{};
+    d.vertex = vertex_shader_;
+    d.fragment = fragment_shaders_[stage_hdr];
+    d.rasterizer.cull = gpu::CullMode::none;
+    gpu::ColorTarget& t = d.color_targets[0];
+    t.format = format;
+    t.blend = true;
+    t.src_color = t.src_alpha = gpu::BlendFactor::one;
+    t.dst_color = t.dst_alpha = gpu::BlendFactor::one_minus_src_alpha;
+    d.color_target_count = 1;
+    d.debug_name = "post hdr overlay";
+    hdr_overlay_pipelines_[f] = device_.create_pipeline(d);
+    if (!hdr_overlay_pipelines_[f]) {
+        hdr_overlay_pipeline_failed_[f] = true;
+        fail("the GPU sink's post chain cannot create the HDR overlay composite pipeline");
+    }
+    return hdr_overlay_pipelines_[f];
+}
+
+gpu::Texture* PostChain::hdr_overlay_target(uint32_t width, uint32_t height) {
+    if (!width || !height)
+        return nullptr;
+    if (hdr_overlay_ && hdr_overlay_width_ == width && hdr_overlay_height_ == height)
+        return hdr_overlay_;
+    release_hdr_overlay();
+    hdr_overlay_ = create_target(device_, intermediate_format, width, height, "post hdr overlay");
+    if (!hdr_overlay_) {
+        fail("the GPU sink's post chain cannot make the HDR overlay texture");
+        return nullptr;
+    }
+    hdr_overlay_width_ = width;
+    hdr_overlay_height_ = height;
+    return hdr_overlay_;
+}
+
+void PostChain::release_hdr_overlay() {
+    device_.release(hdr_overlay_);
+    hdr_overlay_ = nullptr;
+    hdr_overlay_width_ = hdr_overlay_height_ = 0;
+}
+
+bool PostChain::composite_hdr_overlay(gpu::CommandBuffer* cmd, gpu::Texture* overlay, gpu::Texture* target,
+                                      uint32_t width, uint32_t height, gpu::HdrMode hdr) {
+    if (!ready_ || !overlay || !target || !width || !height || hdr == gpu::HdrMode::none)
+        return false;
+    const gpu::Format target_format = device_.texture_desc(target).format;
+    gpu::GraphicsPipeline* pipe = hdr_overlay_pipeline(target_format);
+    if (!pipe)
+        return false;
+    gpu::DebugGroup group(device_, cmd, "post_hdr_overlay");
+    gpu::RenderPassDesc desc{};
+    desc.color[0].texture = target;
+    desc.color[0].load = gpu::LoadOp::load;
+    desc.color[0].store = gpu::StoreOp::store;
+    desc.color[0].cycle = false;
+    desc.color_count = 1;
+    gpu::RenderPass* pass = device_.begin_render_pass(cmd, desc);
+    if (!pass)
+        return false;
+    device_.bind_pipeline(pass, pipe);
+    const gpu::Rect whole = {0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
+    device_.set_viewport(pass, {0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f});
+    device_.set_scissor(pass, whole);
+    gpu::TextureSamplerBinding binding{overlay, sampler_};
+    device_.bind_samplers(pass, gpu::ShaderStage::fragment, 0, &binding, 1);
+    HdrUniforms u{};
+    u.mode = static_cast<uint32_t>(hdr);
+    u.paper_white = hdr_ui_paper_white_;
+    u.peak_nits = std::max(hdr_peak_nits_, hdr_ui_paper_white_);
+    u.overlay_mode = 1.0f;
+    u.source[0] = static_cast<float>(width);
+    u.source[1] = static_cast<float>(height);
+    device_.push_uniforms(cmd, gpu::ShaderStage::fragment, 0, &u, sizeof u);
+    device_.draw(pass, 3, 1, 0, 0);
+    device_.end_render_pass(pass);
+    return true;
 }
 
 gpu::Texture* PostChain::intermediate(uint32_t width, uint32_t height, gpu::Texture* avoid) {
@@ -462,10 +550,12 @@ bool PostChain::draw(gpu::CommandBuffer* cmd, gpu::Texture* image, uint32_t box_
         gpu::DebugGroup group(device_, cmd, "post_hdr");
         HdrUniforms u{};
         u.mode = static_cast<uint32_t>(hdr);
-        u.paper_white = 220.0f;
-        u.peak_nits = 800.0f;
+        u.paper_white = hdr_paper_white_;
+        u.peak_nits = std::max(hdr_peak_nits_, hdr_paper_white_);
         u.source[0] = bw;
         u.source[1] = bh;
+        u.contrast = hdr_contrast_;
+        u.saturation = hdr_saturation_;
         gpu::Texture* const hdr_in[] = {hdr_input};
         return record(cmd, target, {target, boxed, black, hdr_pipe, hdr_in, 1, &u, sizeof u});
     }

@@ -244,6 +244,14 @@ class Device {
         (void)window;
         return HdrMode::none;
     }
+    // Queries the window's active display SDR white level (paper white) and peak luminance, both in nits.
+    // Returns false when the platform or driver does not expose HDR luminance metadata.
+    virtual bool hdr_params(void* window, float* paper_white, float* peak_nits) const {
+        (void)window;
+        (void)paper_white;
+        (void)peak_nits;
+        return false;
+    }
     virtual Format swapchain_format(void* window) const = 0;
     // Blocks while the window's swapchain has no free image (frames in flight), so a later acquire without wait
     // finds one. False on failure, or for a window not claimed.
