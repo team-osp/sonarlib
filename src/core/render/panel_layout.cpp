@@ -313,7 +313,8 @@ void lay_out(const Display& on, const sl_panel* windows, uint32_t count, float g
                      std::clamp(w.x + w.width, 0.0f, width), std::clamp(w.y + w.height, 0.0f, height)};
         group[i] = i;
         for (uint32_t other = 0; sized[i] && other < i; ++other)
-            if (sized[other] && (one_scale || menu[other] == menu[i]) && touch(own[i], own[other], gap))
+            if (sized[other] && ((menu[other] == menu[i] && touch(own[i], own[other], gap)) ||
+                                 (one_scale && menu[other] != menu[i] && touch(own[i], own[other], 0.0f))))
                 group[find(group, other)] = find(group, i);
     }
     // The blocks in the order of their first windows: each one's union, its first window's anchor, and whether it
