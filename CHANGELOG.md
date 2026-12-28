@@ -5,6 +5,23 @@ All notable changes to sonarlib are recorded here. The format follows
 [semantic versioning](https://semver.org). Before 1.0, a minor release may change the API and the ABI; each such
 change is listed with what callers have to do.
 
+## [Unreleased]
+
+### Added
+
+- Native OS file and folder pickers for Linux (XDG Desktop Portal / Zenity), Windows (Common Item Dialog), and macOS
+  (AppKit panels) via SDL3 (`sl_window_has_file_dialog`, `sl_window_open_file_dialog` in `include/sonar/window.h`).
+- Non-destructive drag-and-drop handling onto the window (`SL_UI_EVENT_DROP_FILE`, `sl_ui_add_drop_handler`,
+  `sl_ui_remove_drop_handler` in `include/sonar/ui.h`) with a confirmation prompt asking how to handle dropped
+  texture packs, mod folders, `.slsave` containers, and GameCube card/save files without overwriting existing PC saves.
+- Browse buttons, clear format/path hints, and full host OS + `user:` path support on the overlay Saves, Texture
+  Packs, Mods, and GameCube Memory Card Manager sections (including `.raw` / `.gci` export).
+
+### Changed
+
+- Raised `SL_UI_WRITER_TEXT_MAX_LEN` from 255 to 1023 bytes so full host file paths fit in kit/port markup fields.
+- `sl_mods_add` now trims quotes/whitespace and resolves `user:` virtual paths as documented in `include/sonar/mods.h`.
+
 ## [0.4.1] - 2026-12-26
 
 ### Added

@@ -4,9 +4,11 @@
 // The list is read when the page opens, after each action and on Refresh, never per frame: loading a save to read its
 // metadata allocates. Each save is a card with its picture, copied from the save's metadata when the list is read and
 // made into a texture as the card first draws; the textures go when the page closes. Exports and imports move a save's
-// container bytes (sl_save_export, sl_save_import) to and from a virtual path the player types, through the file
-// system, so they work wherever the port mounted a writable directory ("user:" by default).
+// container bytes (sl_save_export, sl_save_import) to and from either a host OS path (picked via native file dialog or
+// typed) or a virtual path ("user:<name>.slsave").
 #include "ui/pages.hpp"
+
+#include "fs/host_io.hpp"
 
 #include <sonar/alloc.h>
 
@@ -14,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 namespace sonar::ui {
 namespace {
@@ -21,6 +24,51 @@ namespace {
 template <size_t N>
 void copy_text(char (&to)[N], const char* from) {
     std::snprintf(to, N, "%s", from ? from : "");
+}
+
+// Virtual path when a colon appears after index 1 (e.g. "user:slot.slsave"); Windows drive paths ("C:\...") are host.
+bool is_vfs_path(std::string_view p) {
+    const size_t colon = p.find(':');
+    return colon != std::string_view::npos && colon > 1;
+}
+
+bool clean_path(const char* raw, char (&out)[SL_FS_PATH_SIZE]) {
+    if (!raw) {
+        out[0] = '\0';
+        return false;
+    }
+    std::string_view sv(raw);
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
+        sv.remove_prefix(1);
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
+        sv.remove_suffix(1);
+    if (sv.size() >= 2 && ((sv.front() == '"' && sv.back() == '"') || (sv.front() == '\'' && sv.back() == '\''))) {
+        sv.remove_prefix(1);
+        sv.remove_suffix(1);
+    }
+    if (sv.empty() || sv.size() >= SL_FS_PATH_SIZE) {
+        out[0] = '\0';
+        return false;
+    }
+    std::memcpy(out, sv.data(), sv.size());
+    out[sv.size()] = '\0';
+    return true;
+}
+
+bool path_exists(const char* raw) {
+    char path[SL_FS_PATH_SIZE];
+    if (!clean_path(raw, path))
+        return false;
+    if (is_vfs_path(path)) {
+        sl_file_info info{};
+        return sl_fs_stat(path, &info) == SL_OK;
+    }
+    return fs::host_stat(path).kind != fs::HostKind::missing;
+}
+
+std::string_view path_basename(std::string_view path) {
+    const size_t sep = path.find_last_of("/\\:");
+    return sep == std::string_view::npos ? path : path.substr(sep + 1);
 }
 
 // A Unix time in milliseconds as "YYYY-MM-DD hh:mm" UTC (days to civil date: H. Hinnant's algorithm).
@@ -148,7 +196,10 @@ void SavesPage::select(int row) {
     std::snprintf(export_path_, sizeof export_path_, "user:%s.slsave", rows_[row].name);
 }
 
-sl_result SavesPage::export_save(const char* name, const char* path) {
+sl_result SavesPage::export_save(const char* name, const char* raw_path) {
+    char path[SL_FS_PATH_SIZE];
+    if (!clean_path(raw_path, path))
+        return SL_ERROR_INVALID_ARGUMENT;
     size_t size = 0;
     sl_result result = sl_save_export(store_, name, nullptr, 0, &size);
     if (result != SL_OK)
@@ -157,13 +208,27 @@ sl_result SavesPage::export_save(const char* name, const char* path) {
     if (!bytes)
         return SL_ERROR_OUT_OF_MEMORY;
     result = sl_save_export(store_, name, bytes, size, &size);
-    if (result == SL_OK)
-        result = sl_fs_write_atomic(path, bytes, size);
+    if (result == SL_OK) {
+        if (is_vfs_path(path))
+            result = sl_fs_write_atomic(path, bytes, size);
+        else
+            result = fs::host_write_atomic(path, bytes, size);
+    }
     sl_mem_free(bytes, size ? size : 1, 0);
     return result;
 }
 
-sl_result SavesPage::import_save(const char* name, const char* path) {
+sl_result SavesPage::import_save(const char* name, const char* raw_path) {
+    char path[SL_FS_PATH_SIZE];
+    if (!clean_path(raw_path, path))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!is_vfs_path(path)) {
+        ByteBuffer bytes;
+        sl_result result = fs::host_read_file(path, bytes);
+        if (result == SL_OK)
+            result = sl_save_import(store_, name, bytes.data(), bytes.size());
+        return result;
+    }
     sl_file file{0};
     sl_result result = sl_fs_open(path, 0, &file);
     if (result != SL_OK)
@@ -190,6 +255,92 @@ sl_result SavesPage::import_save(const char* name, const char* path) {
     if (bytes)
         sl_mem_free(bytes, size ? size : 1, 0);
     return result;
+}
+
+void SavesPage::suggest_import_name(const char* path, bool avoid_existing) {
+    std::string_view base = path_basename(path ? std::string_view(path) : std::string_view{});
+    const size_t dot = base.rfind('.');
+    if (dot != std::string_view::npos && dot > 0)
+        base = base.substr(0, dot);
+    char stem[SL_SAVE_NAME_MAX_LEN + 1] = {};
+    size_t n = 0;
+    for (char c : base) {
+        if (n + 1 >= sizeof stem)
+            break;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.')
+            stem[n++] = c;
+        else if (c == ' ')
+            stem[n++] = '_';
+    }
+    while (n > 0 && (stem[0] == '.' || stem[0] == '-')) {
+        std::memmove(stem, stem + 1, --n);
+    }
+    stem[n] = '\0';
+    if (n == 0)
+        std::snprintf(stem, sizeof stem, "imported_save");
+    const auto name_taken = [&](const char* candidate) {
+        for (uint32_t i = 0; i < row_count_; ++i)
+            if (std::strcmp(rows_[i].name, candidate) == 0)
+                return true;
+        return false;
+    };
+    if (!avoid_existing || !name_taken(stem)) {
+        copy_text(import_name_, stem);
+        return;
+    }
+    for (uint32_t suffix = 2; suffix < 1000; ++suffix) {
+        char candidate[SL_SAVE_NAME_MAX_LEN + 1];
+        std::snprintf(candidate, sizeof candidate, "%.48s-%u", stem, suffix);
+        if (!name_taken(candidate)) {
+            copy_text(import_name_, candidate);
+            return;
+        }
+    }
+    copy_text(import_name_, stem);
+}
+
+void SavesPage::prepare_import_path(const char* path) {
+    if (!path || !path[0])
+        return;
+    refresh();
+    copy_text(import_path_, path);
+    suggest_import_name(path, true);
+    pending_ = Action::none;
+    std::snprintf(status_, sizeof status_,
+                  "Ready to import as \"%s\". Review the Save name and click Import to confirm.", import_name_);
+}
+
+void SavesPage::on_export_picked(void* user, sl_file_dialog_status status, const char* path) {
+    auto* page = static_cast<SavesPage*>(user);
+    if (!page || status == SL_FILE_DIALOG_CANCELLED)
+        return;
+    if (status != SL_FILE_DIALOG_OK || !path || !path[0]) {
+        std::snprintf(page->notice_, sizeof page->notice_, "Could not pick export destination");
+        page->notice_warn_ = true;
+        return;
+    }
+    const std::string_view base = path_basename(path);
+    if (base.find('.') == std::string_view::npos)
+        std::snprintf(page->export_path_, sizeof page->export_path_, "%s.slsave", path);
+    else
+        copy_text(page->export_path_, path);
+    std::snprintf(page->status_, sizeof page->status_, "Export destination set. Click Export to save.");
+}
+
+void SavesPage::on_import_picked(void* user, sl_file_dialog_status status, const char* path) {
+    auto* page = static_cast<SavesPage*>(user);
+    if (!page || status == SL_FILE_DIALOG_CANCELLED)
+        return;
+    if (status != SL_FILE_DIALOG_OK || !path || !path[0]) {
+        std::snprintf(page->notice_, sizeof page->notice_, "Could not pick save file");
+        page->notice_warn_ = true;
+        return;
+    }
+    copy_text(page->import_path_, path);
+    if (!page->import_name_[0])
+        page->suggest_import_name(path, true);
+    std::snprintf(page->status_, sizeof page->status_, "Selected file to import. Click Import to confirm.");
 }
 
 void SavesPage::perform() {
@@ -289,12 +440,61 @@ bool SavesPage::act(const char* act, const char* value) {
         ask(Action::export_save);
         return true;
     }
+    if (std::strcmp(act, "browse-export") == 0) {
+        static constexpr sl_file_dialog_filter filters[] = {
+            {"Sonarlib Save (*.slsave)", "slsave"},
+            {"All Files", "*"},
+        };
+        char def_loc[SL_FS_PATH_SIZE] = {};
+        if (export_path_[0])
+            copy_text(def_loc, export_path_);
+        else if (selected_ >= 0)
+            std::snprintf(def_loc, sizeof def_loc, "user:saves/%s.slsave", rows_[selected_].name);
+        else
+            copy_text(def_loc, "user:saves/");
+        sl_file_dialog_desc desc{};
+        desc.kind = SL_FILE_DIALOG_SAVE_FILE;
+        desc.title = "Export Save File (.slsave)";
+        desc.default_location = def_loc;
+        desc.accept_label = "Choose";
+        desc.filters = filters;
+        desc.filter_count = 2;
+        const sl_result r = sl_window_open_file_dialog(window_, &desc, on_export_picked, this);
+        if (r != SL_OK) {
+            std::snprintf(notice_, sizeof notice_,
+                          r == SL_ERROR_BUSY ? "Close the open file dialog first"
+                                             : "Native file picker unavailable; type a path");
+            notice_warn_ = true;
+        }
+        return true;
+    }
     if (std::strcmp(act, "remove") == 0) {
         ask(Action::remove_save);
         return true;
     }
     if (std::strcmp(act, "import") == 0) {
         ask(Action::import_save);
+        return true;
+    }
+    if (std::strcmp(act, "browse-import") == 0) {
+        static constexpr sl_file_dialog_filter filters[] = {
+            {"Sonarlib Save (*.slsave)", "slsave"},
+            {"All Files", "*"},
+        };
+        sl_file_dialog_desc desc{};
+        desc.kind = SL_FILE_DIALOG_OPEN_FILE;
+        desc.title = "Import Save File (.slsave)";
+        desc.default_location = "user:saves/";
+        desc.accept_label = "Select";
+        desc.filters = filters;
+        desc.filter_count = 2;
+        const sl_result r = sl_window_open_file_dialog(window_, &desc, on_import_picked, this);
+        if (r != SL_OK) {
+            std::snprintf(notice_, sizeof notice_,
+                          r == SL_ERROR_BUSY ? "Close the open file dialog first"
+                                             : "Native file picker unavailable; type a path");
+            notice_warn_ = true;
+        }
         return true;
     }
     if (std::strcmp(act, "yes") == 0) {
@@ -343,7 +543,6 @@ void SavesPage::write(Markup& m, bool opened, bool has_sections) {
         m.open("div", "sv-confirm", "confirm");
         m.leaf("p", "sv-ask", nullptr);
         bool replaces = false;
-        sl_file_info info{};
         switch (pending_) {
         case Action::none: break;
         case Action::export_save:
@@ -352,7 +551,7 @@ void SavesPage::write(Markup& m, bool opened, bool has_sections) {
             m.raw("&quot; to &quot;");
             m.text(action_path_);
             m.raw("&quot;?");
-            replaces = sl_fs_stat(action_path_, &info) == SL_OK;
+            replaces = path_exists(action_path_);
             break;
         case Action::import_save:
             m.raw("Import &quot;");
@@ -451,8 +650,15 @@ void SavesPage::write(Markup& m, bool opened, bool has_sections) {
                 m.format("<div class=\"line\"><span class=\"k\">Picture</span> %ux%u</div>", row.image_width,
                          row.image_height);
         }
-        field_row(m, "sv-export", "File", "export", export_path_);
+        field_row(m, "sv-export", "File (.slsave)", "export", export_path_);
+        m.leaf("div", "sv-export-hint", "hint-line");
+        m.raw("<b>Format:</b> .slsave (sonarlib save container). Accepts an OS file path or "
+              "<span class=\"mono\">user:&lt;file&gt;.slsave</span>.");
         m.open("div", "sv-selected-btns", "btns");
+        if (sl_window_has_file_dialog()) {
+            m.stop("div", "sv-export-browse", "btn", action_stop(StopKind::button, "browse-export", nullptr));
+            m.raw("Browse&#x2026;");
+        }
         m.stop("div", "sv-export-btn", "btn", action_stop(StopKind::button, "export", nullptr));
         m.raw("Export");
         m.stop("div", "sv-remove-btn", "btn danger", action_stop(StopKind::button, "remove", nullptr));
@@ -464,10 +670,17 @@ void SavesPage::write(Markup& m, bool opened, bool has_sections) {
     // Import.
     m.open("div", "sv-import", "section");
     m.leaf("h2", nullptr, nullptr);
-    m.raw("Import");
+    m.raw("Import (.slsave)");
     field_row(m, "sv-import-name", "Save name", "import-name", import_name_);
     field_row(m, "sv-import-path", "From file", "import-path", import_path_);
+    m.leaf("div", "sv-import-hint", "hint-line");
+    m.raw("<b>Format:</b> .slsave (sonarlib save container). Browse, drag &amp; drop a file onto the window, or enter "
+          "an OS / <span class=\"mono\">user:</span> path. Use a new Save name to keep existing saves intact.");
     m.open("div", "sv-import-btns", "btns");
+    if (sl_window_has_file_dialog()) {
+        m.stop("div", "sv-import-browse", "btn", action_stop(StopKind::button, "browse-import", nullptr));
+        m.raw("Browse&#x2026;");
+    }
     m.stop("div", "sv-import-btn", "btn", action_stop(StopKind::button, "import", nullptr));
     m.raw("Import");
     m.close();

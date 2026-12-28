@@ -483,11 +483,45 @@ uint32_t sl_mods_list(sl_mod_info* out, uint32_t capacity) {
     return count;
 }
 
-sl_result sl_mods_add(const char* path) {
+sl_result sl_mods_add(const char* raw_path) {
     if (!sl_is_initialized() || !sonar::fs::global_file_system().running())
         return SL_ERROR_NOT_INITIALIZED;
-    if (!path || !path[0] || is_vfs_path(path))
+    if (!raw_path || !raw_path[0])
         return SL_ERROR_INVALID_ARGUMENT;
+    std::string_view sv(raw_path);
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
+        sv.remove_prefix(1);
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
+        sv.remove_suffix(1);
+    if (sv.size() >= 2 && ((sv.front() == '"' && sv.back() == '"') || (sv.front() == '\'' && sv.back() == '\''))) {
+        sv.remove_prefix(1);
+        sv.remove_suffix(1);
+    }
+    if (sv.empty() || sv.size() >= SL_FS_PATH_SIZE)
+        return SL_ERROR_INVALID_ARGUMENT;
+    char resolved[SL_FS_PATH_SIZE];
+    if (is_vfs_path(sv)) {
+        if (sv.size() < 5 || sv.substr(0, 5) != "user:")
+            return SL_ERROR_INVALID_ARGUMENT;
+        std::string_view rest = sv.substr(5);
+        while (!rest.empty() && (rest.front() == '/' || rest.front() == '\\'))
+            rest.remove_prefix(1);
+        char user_root[SL_FS_PATH_SIZE];
+        if (sl_fs_user_dir(SL_USER_DIR_DATA, user_root, sizeof user_root, nullptr) != SL_OK || !user_root[0])
+            return SL_ERROR_NOT_FOUND;
+        size_t ulen = std::strlen(user_root);
+        while (ulen > 1 && (user_root[ulen - 1] == '/' || user_root[ulen - 1] == '\\'))
+            user_root[--ulen] = '\0';
+        const int written = rest.empty() ? std::snprintf(resolved, sizeof resolved, "%s", user_root)
+                                         : std::snprintf(resolved, sizeof resolved, "%s/%.*s", user_root,
+                                                         static_cast<int>(rest.size()), rest.data());
+        if (written <= 0 || static_cast<size_t>(written) >= sizeof resolved)
+            return SL_ERROR_INVALID_ARGUMENT;
+    } else {
+        std::memcpy(resolved, sv.data(), sv.size());
+        resolved[sv.size()] = '\0';
+    }
+    const char* path = resolved;
     if (fs::host_stat(path).kind != fs::HostKind::directory)
         return SL_ERROR_NOT_FOUND;
     {

@@ -138,7 +138,8 @@ typedef enum sl_ui_event_type {
     SL_UI_EVENT_MOUSE_WHEEL = 5,    /**< x, y: steps, positive left and up */
     SL_UI_EVENT_GAMEPAD_BUTTON = 6, /**< code: sl_input_gamepad_button (input.h); down */
     SL_UI_EVENT_GAMEPAD_AXIS = 7,   /**< code: sl_input_gamepad_axis (input.h); x: -1 to 1, triggers 0 to 1 */
-    SL_UI_EVENT_FOCUS = 8           /**< down: nonzero when the window gained focus, zero when it lost it */
+    SL_UI_EVENT_FOCUS = 8,          /**< down: nonzero when the window gained focus, zero when it lost it */
+    SL_UI_EVENT_DROP_FILE = 9       /**< text: UTF-8 host path of a file or folder dropped onto the window */
 } sl_ui_event_type;
 
 /** One input event for sl_ui_handle_event; its type says which fields count. */
@@ -401,7 +402,7 @@ SL_API sl_result sl_ui_remove_page_section(sl_ui_section section);
 /** Longest value a markup page gives a button (sl_ui_write_button), in bytes. */
 #define SL_UI_WRITER_VALUE_MAX_LEN 63
 /** Longest text a markup page writes into a field (sl_ui_write_field), in bytes. */
-#define SL_UI_WRITER_TEXT_MAX_LEN 255
+#define SL_UI_WRITER_TEXT_MAX_LEN 1023
 
 /** Opens a container element, which holds what is written until its sl_ui_write_close. `tag` is one of div, p,
     h1, h2, h3, span, em, b, table, tr, td, th, thead and tbody, and any other is a fault; `id` is the element's id
@@ -453,6 +454,55 @@ SL_API void sl_ui_write_stop(sl_ui_writer* writer, const char* tag, const char* 
     `act(user, id, value)`. Outside a leaf or without an id it is a fault. Main thread, inside a write callback. */
 SL_API void sl_ui_write_inline_button(sl_ui_writer* writer, const char* id, const char* label, const char* value,
                                       const char* cls);
+
+/* ---- Drag-and-drop handlers ---- */
+
+/** A handle to a drag-and-drop handler registered by sl_ui_add_drop_handler. A zero id names none. */
+typedef struct sl_ui_drop_handler {
+    uint32_t id; /**< the handler's number; 0 for none */
+} sl_ui_drop_handler;
+
+/** Most choices a single drop handler may offer for one dropped path. */
+#define SL_UI_DROP_MAX_OPTIONS 4
+/** Most drag-and-drop handlers registered at once. */
+#define SL_UI_MAX_DROP_HANDLERS 16
+
+/** One action choice offered to the player in the overlay's dropped-item prompt. */
+typedef struct sl_ui_drop_option {
+    const char* id;    /**< action id passed back to invoke (at most 31 bytes) */
+    const char* label; /**< button label shown to the player (at most 63 bytes) */
+    int32_t primary;   /**< nonzero to style as the primary suggested action */
+} sl_ui_drop_option;
+
+/** Offer filled by a drop handler's inspect callback for one dropped file or folder. */
+typedef struct sl_ui_drop_offer {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_drop_offer); /**< in C: SL_SIZE(sl_ui_drop_offer) */
+    const char* summary;                                 /**< optional short description of the detected format */
+    sl_ui_drop_option options[SL_UI_DROP_MAX_OPTIONS];   /**< choices offered to the player */
+    uint32_t option_count; /**< number of valid entries in options (0: this handler does not apply) */
+} sl_ui_drop_offer;
+
+/** Describes a drag-and-drop handler for sl_ui_add_drop_handler. */
+typedef struct sl_ui_drop_handler_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_ui_drop_handler_desc); /**< in C: SL_SIZE(sl_ui_drop_handler_desc) */
+    int32_t order; /**< ascending priority order; ties keep registration order */
+    /** Required. Inspects a dropped host `path` (`is_directory` nonzero for a folder) without modifying any files,
+        and fills `offer` with any actions the player may choose. */
+    void (*inspect)(void* user, const char* path, int is_directory, sl_ui_drop_offer* offer);
+    /** Required. Runs the action `option_id` the player explicitly chose for `path`. */
+    void (*invoke)(void* user, const char* path, const char* option_id);
+    void* user; /**< passed to inspect and invoke as their first argument */
+} sl_ui_drop_handler_desc;
+
+/** Registers a drag-and-drop handler for files or folders dropped onto the window. When the player drops an item,
+    the overlay inspects it without modifying anything and asks the player which offered action to perform.
+    SL_ERROR_NOT_INITIALIZED while stopped; SL_ERROR_INVALID_ARGUMENT for NULL desc, inspect or invoke; SL_ERROR_BUSY
+    when SL_UI_MAX_DROP_HANDLERS exist or inside a callback; SL_ERROR_OUT_OF_MEMORY when memory runs out.
+    Main thread. */
+SL_API sl_result sl_ui_add_drop_handler(const sl_ui_drop_handler_desc* desc, sl_ui_drop_handler* out);
+/** Removes a registered drag-and-drop handler. SL_ERROR_NOT_INITIALIZED while stopped; SL_ERROR_INVALID_ARGUMENT for
+    an invalid handle; SL_ERROR_BUSY inside a callback. Main thread. */
+SL_API sl_result sl_ui_remove_drop_handler(sl_ui_drop_handler handler);
 
 SL_EXTERN_C_END
 

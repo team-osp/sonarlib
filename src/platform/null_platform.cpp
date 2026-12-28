@@ -32,6 +32,9 @@ void show_pointer(bool) {}
 void set_relative_mouse(uint32_t, bool) {}
 bool set_clipboard_text(const char*) { return false; }
 bool clipboard_text(char*, size_t) { return false; }
+bool file_dialog_available() { return false; }
+sl_result show_file_dialog(const FileDialogDesc&, FileDialogFn, void*) { return SL_ERROR_UNSUPPORTED; }
+bool poll_dropped_file(uint32_t*, char*, size_t) { return false; }
 
 uint32_t surface_swap_modes(uint32_t) { return 0; }
 bool surface_set_swap(uint32_t, uint32_t) { return false; }

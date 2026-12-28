@@ -148,6 +148,17 @@ sl_result sl_window_toggle_fullscreen(void) {
     return g_windows ? g_windows->toggle_fullscreen_bound() : SL_ERROR_NOT_INITIALIZED;
 }
 
+int sl_window_has_file_dialog(void) { return window_has_file_dialog(); }
+
+sl_result sl_window_open_file_dialog(sl_window window, const sl_file_dialog_desc* desc, sl_file_dialog_fn fn,
+                                     void* user) {
+    sl_file_dialog_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_file_dialog_desc, desc, &scratch) : nullptr;
+    if (!desc)
+        return SL_ERROR_INVALID_ARGUMENT;
+    return window_open_file_dialog(window, *desc, fn, user);
+}
+
 sl_result sl_window_settings_bind(sl_window window) {
     return g_windows ? g_windows->settings_bind(window) : SL_ERROR_NOT_INITIALIZED;
 }

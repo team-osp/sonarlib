@@ -433,6 +433,61 @@ SL_API sl_result sl_window_settings_bind(sl_window window);
     while no window is bound, and the setting's error (sl_settings_set_choice) as it comes. Main thread. */
 SL_API sl_result sl_window_toggle_fullscreen(void);
 
+/* ---- Native file dialogs ----------------------------------------------------------------------------------- */
+
+/** Kind of native file dialog opened by sl_window_open_file_dialog. */
+typedef enum sl_file_dialog_kind {
+    SL_FILE_DIALOG_OPEN_FILE = 0,  /**< pick an existing file */
+    SL_FILE_DIALOG_SAVE_FILE = 1,  /**< pick a destination file to save to */
+    SL_FILE_DIALOG_OPEN_FOLDER = 2 /**< pick an existing directory */
+} sl_file_dialog_kind;
+
+/** Outcome reported to an sl_file_dialog_fn callback. */
+typedef enum sl_file_dialog_status {
+    SL_FILE_DIALOG_OK = 0,        /**< the player chose a path (`path` is non-empty UTF-8) */
+    SL_FILE_DIALOG_CANCELLED = 1, /**< the player dismissed or cancelled the dialog */
+    SL_FILE_DIALOG_ERROR = 2      /**< the platform failed to show or complete the dialog */
+} sl_file_dialog_status;
+
+/** One file-type filter for sl_file_dialog_desc. */
+typedef struct sl_file_dialog_filter {
+    const char* name;    /**< user-visible label, e.g. "GameCube Saves" */
+    const char* pattern; /**< semicolon-separated extensions without dots ("raw;gcp;gci"), or "*" */
+} sl_file_dialog_filter;
+
+/** Called once on the main thread from sl_window_pump (or sl_ui_frame) after the player closes the dialog.
+    `path` is a NUL-terminated UTF-8 host path when `status` is SL_FILE_DIALOG_OK, otherwise an empty string; valid
+    for the duration of the callback only. */
+typedef void (*sl_file_dialog_fn)(void* user, sl_file_dialog_status status, const char* path);
+
+/** Describes a native file or folder picker for sl_window_open_file_dialog. A zeroed field means its default. */
+typedef struct sl_file_dialog_desc {
+    uint32_t struct_size SL_SIZE_INIT(sl_file_dialog_desc); /**< in C: SL_SIZE(sl_file_dialog_desc) */
+    sl_file_dialog_kind kind;                               /**< open file, save file, or open folder */
+    const char* title;                                      /**< dialog title; NULL: platform default */
+    /** Starting host directory (ending in '/' or '\\') or file path, or a `user:` / `config:` virtual path which is
+        resolved to its host location automatically; NULL: platform default. */
+    const char* default_location;
+    const char* accept_label;             /**< accept button label; NULL: platform default */
+    const sl_file_dialog_filter* filters; /**< filter_count filters (ignored for OPEN_FOLDER); NULL: any file */
+    uint32_t filter_count;                /**< number of entries in filters */
+} sl_file_dialog_desc;
+
+/** Nonzero when the running build and desktop video driver can show native OS file and folder pickers (Linux via XDG
+    Desktop Portal / Zenity, Windows via Common Item Dialog, macOS via AppKit panels). Returns 0 while the window
+    system is stopped, on consoles, or on headless dummy/offscreen video drivers. Main thread. */
+SL_API int sl_window_has_file_dialog(void);
+
+/** Opens a native file or folder picker asynchronously, modal to `window` (or to the active platform window when
+    `window` is the zero handle). Returns immediately; `fn` is called once on the main thread on a later
+    sl_window_pump or sl_ui_frame. Only one dialog may be open at a time.
+    SL_ERROR_NOT_INITIALIZED while the window system is stopped; SL_ERROR_UNSUPPORTED when native dialogs are
+    unavailable; SL_ERROR_INVALID_ARGUMENT for a NULL desc or fn, an unknown kind, a filter with NULL/empty name or
+    pattern, filter_count > 0 with NULL filters, or a stale window handle; SL_ERROR_BUSY while another dialog is
+    open; SL_ERROR_OUT_OF_MEMORY when memory runs out. Main thread. */
+SL_API sl_result sl_window_open_file_dialog(sl_window window, const sl_file_dialog_desc* desc, sl_file_dialog_fn fn,
+                                            void* user);
+
 SL_EXTERN_C_END
 
 #endif

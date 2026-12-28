@@ -335,6 +335,11 @@ class ClassesPage {
 class SavesPage {
   public:
     void set_store(sl_save_store store);
+    bool has_store() const { return store_.id != 0; }
+    void set_window(sl_window window) { window_ = window; }
+    // Pre-fills the Import section from a dropped or picked .slsave file with a non-colliding save name so existing
+    // saves are never overwritten without explicit confirmation.
+    void prepare_import_path(const char* path);
     // opened: the page did not show the frame before, so its list is refreshed.
     // has_sections: true when extension sections are attached to the Saves page.
     void write(Markup& markup, bool opened, bool has_sections);
@@ -367,14 +372,18 @@ class SavesPage {
     };
 
     static int list_one(void* user, const char* name);
+    static void on_export_picked(void* user, sl_file_dialog_status status, const char* path);
+    static void on_import_picked(void* user, sl_file_dialog_status status, const char* path);
     void refresh();
     void select(int row);
     void ask(Action action);
     void perform();
+    void suggest_import_name(const char* path, bool avoid_existing);
     sl_result export_save(const char* name, const char* path);
     sl_result import_save(const char* name, const char* path);
 
     sl_save_store store_{0};
+    sl_window window_{0};
     Row rows_[max_saves];
     Vector<uint8_t> pictures_[max_saves]; // each row's image_rgba8, copied when the list is read
     uint32_t list_ = 0;                   // the list's number, in its pictures' sources
@@ -444,18 +453,22 @@ class TexturePacksPage {
     static constexpr size_t notice_size = 160;
     static constexpr uint32_t max_packs = 64;
 
+    void set_window(sl_window window) { window_ = window; }
     void write(Markup& markup, bool opened, Snapshot& snapshot, const SettingRules& rules);
     bool act(const char* act, const char* value);
     void field(const char* name, const char* text);
     bool take_notice(char (&out)[notice_size], bool& warn);
+    sl_result add_folder(const char* path);
 
   private:
+    static void on_folder_picked(void* user, sl_file_dialog_status status, const char* path);
     void refresh();
     void set_notice(const char* text, bool warn = false);
 
+    sl_window window_{0};
     sl_texture_pack_info packs_[max_packs]{};
     uint32_t pack_count_ = 0;
-    char add_path_[SL_TEXTURE_PACK_PATH_SIZE] = {};
+    char add_path_[SL_FS_PATH_SIZE] = {};
     char notice_[notice_size] = {};
     bool notice_warn_ = false;
 };
@@ -467,18 +480,22 @@ class ModsPage {
     static constexpr size_t notice_size = 160;
     static constexpr uint32_t max_mods = 64;
 
+    void set_window(sl_window window) { window_ = window; }
     void write(Markup& markup, bool opened);
     bool act(const char* act, const char* value);
     void field(const char* name, const char* text);
     bool take_notice(char (&out)[notice_size], bool& warn);
+    sl_result add_folder(const char* path);
 
   private:
+    static void on_folder_picked(void* user, sl_file_dialog_status status, const char* path);
     void refresh(bool rescan);
     void set_notice(const char* text, bool warn = false);
 
+    sl_window window_{0};
     sl_mod_info mods_[max_mods]{};
     uint32_t mod_count_ = 0;
-    char add_path_[SL_MOD_TEXT_SIZE] = {};
+    char add_path_[SL_FS_PATH_SIZE] = {};
     char notice_[notice_size] = {};
     bool notice_warn_ = false;
 };

@@ -2319,7 +2319,7 @@ class FixedSink final : public RenderSink, public PresentTarget {
         const gpu::FixedCaps& c = driver_->caps();
         sl_render_texture_caps out{};
         out.max_texture_texels = c.max_texture_texels;
-        out.cache_frames_kept = c.compact_scratch ? 6u : 30u;
+        out.cache_frames_kept = c.compact_scratch ? 6u : 1800u;
         out.prefer_16bit = c.prefer_16bit_textures ? 1u : 0u;
         out.supports_bc1 = 0u;
         out.supports_mipmaps = c.max_texture_texels > 0 ? 0u : 1u;

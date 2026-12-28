@@ -90,6 +90,8 @@ class Overlay {
     sl_result add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_page* out);
     sl_result add_page_section(sl_ui_page page, const sl_ui_section_desc& desc, sl_ui_section* out);
     sl_result remove_page_section(sl_ui_section section);
+    sl_result add_drop_handler(const sl_ui_drop_handler_desc& desc, sl_ui_drop_handler* out);
+    sl_result remove_drop_handler(sl_ui_drop_handler handler);
     void set_save_store(sl_save_store store) { saves_page_.set_store(store); }
 
     void set_renderer(Renderer* renderer) { render_.set_renderer(renderer); }
@@ -152,6 +154,32 @@ class Overlay {
         MarkupPageState markup;
     };
 
+    struct DropHandler {
+        uint32_t id = 0;
+        int32_t order = 0;
+        uint64_t seq = 0;
+        void (*inspect)(void* user, const char* path, int is_directory, sl_ui_drop_offer* offer) = nullptr;
+        void (*invoke)(void* user, const char* path, const char* option_id) = nullptr;
+        void* user = nullptr;
+    };
+
+    struct PendingDrop {
+        static constexpr uint32_t max_options = 12;
+        struct Option {
+            uint32_t handler_id = 0; // 0: Overlay built-in
+            char id[32] = {};
+            char label[64] = {};
+            bool primary = false;
+        };
+        bool active = false;
+        bool is_directory = false;
+        char path[SL_FS_PATH_SIZE] = {};
+        char name[128] = {};
+        char summary[256] = {};
+        Option options[max_options]{};
+        uint32_t option_count = 0;
+    };
+
     // An element of the sheet whose markup is set when it changes.
     struct Text {
         Rml::Element* element = nullptr;
@@ -183,6 +211,10 @@ class Overlay {
     bool locked_stop(int stop) const; // a setting's row whose control changes nothing (setting_fixed)
     void port_act(const char* id);
     void section_act(const char* value);
+    void handle_drop_file(const char* raw_path);
+    void write_drop_prompt();
+    void drop_act(uint32_t index);
+    void flush_page_notices();
     void apply_theme();
     bool write_sheet(Page& page);
     void reset_page(Page& page);
@@ -270,6 +302,11 @@ class Overlay {
     uint32_t section_count_ = 0;
     uint32_t next_section_id_ = 1;
     uint64_t next_section_seq_ = 1;
+    DropHandler* drop_handlers_[SL_UI_MAX_DROP_HANDLERS] = {};
+    uint32_t drop_handler_count_ = 0;
+    uint32_t next_drop_handler_id_ = 1;
+    uint64_t next_drop_handler_seq_ = 1;
+    PendingDrop pending_drop_{};
     uint32_t select_request_ = 0;
     uint32_t current_id_ = 0;
     uint32_t current_at_ = 0;           // the page shown's place in shown_, as of the last frame

@@ -483,12 +483,15 @@ table.t tr.focus td { background-color: var(--raise-2); }
 /* ---- Saves ---- */
 
 .confirm {
-    margin-top: 10dp; padding: 12dp 14dp;
+    margin-top: 10dp; margin-bottom: 10dp; padding: 12dp 14dp;
     background-color: var(--raise-2); border: 1dp var(--accent); border-radius: var(--radius-box);
 }
 .confirm p { margin-bottom: 8dp; }
 .confirm .warn { color: var(--warn); }
+.confirm .sub { color: var(--fg-2); font-size: 11dp; font-family: "JetBrains Mono"; word-break: break-all; }
 .statusline { margin-top: 10dp; color: var(--fg-2); font-size: 12dp; }
+.hint-line { color: var(--fg-3); font-size: 11dp; padding: 4dp 13dp 6dp; line-height: 1.4; }
+.hint-line b { color: var(--fg-2); font-weight: 600; }
 .field-row { display: flex; flex-direction: row; align-items: center; gap: 10dp; padding: 6dp 13dp; }
 .field-row .k { width: 96dp; flex: 0 0 96dp; color: var(--fg-2); font-size: 12dp; }
 

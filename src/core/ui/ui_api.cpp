@@ -381,4 +381,18 @@ sl_result sl_ui_remove_page_section(sl_ui_section section) {
     return u ? u->remove_page_section(section) : SL_ERROR_NOT_INITIALIZED;
 }
 
+sl_result sl_ui_add_drop_handler(const sl_ui_drop_handler_desc* desc, sl_ui_drop_handler* out) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    sl_ui_drop_handler_desc scratch;
+    desc = desc ? SL_SIZED_READ(sl_ui_drop_handler_desc, desc, &scratch) : nullptr;
+    return desc ? u->add_drop_handler(*desc, out) : SL_ERROR_INVALID_ARGUMENT;
+}
+
+sl_result sl_ui_remove_drop_handler(sl_ui_drop_handler handler) {
+    Use u;
+    return u ? u->remove_drop_handler(handler) : SL_ERROR_NOT_INITIALIZED;
+}
+
 } // extern "C"
