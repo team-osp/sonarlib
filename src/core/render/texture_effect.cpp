@@ -163,11 +163,18 @@ uint8_t histogram_percentile(const uint32_t (&hist)[256], uint32_t total, uint32
     return 255;
 }
 
+constexpr uint32_t max_stat_side = 64;
+
 void compute_stats_from_rgba8(const uint8_t* rgba, uint32_t width, uint32_t height, EffectTextureStats& out) {
     out = {};
-    const size_t count = size_t{width} * height;
-    if (count == 0)
+    if (!rgba || width == 0 || height == 0)
         return;
+
+    const uint32_t step_x = width > max_stat_side ? (width + max_stat_side - 1u) / max_stat_side : 1u;
+    const uint32_t step_y = height > max_stat_side ? (height + max_stat_side - 1u) / max_stat_side : 1u;
+    const uint32_t sample_w = (width + step_x - 1u) / step_x;
+    const uint32_t sample_h = (height + step_y - 1u) / step_y;
+    const size_t sample_count = size_t{sample_w} * sample_h;
 
     uint32_t luma_hist[256] = {};
     uint32_t luma_nonblack = 0;
@@ -176,53 +183,57 @@ void compute_stats_from_rgba8(const uint8_t* rgba, uint32_t width, uint32_t heig
     double sat_num = 0.0;
     double sat_den = 0.0;
 
-    for (size_t i = 0; i < count; ++i) {
-        const float r = rgba[i * 4 + 0] * (1.0f / 255.0f);
-        const float g = rgba[i * 4 + 1] * (1.0f / 255.0f);
-        const float b = rgba[i * 4 + 2] * (1.0f / 255.0f);
-        const uint8_t a8 = rgba[i * 4 + 3];
-        const float y = luma_of(r, g, b);
-        const uint32_t y8 = static_cast<uint32_t>(std::clamp(std::lround(y * 255.0f), 0l, 255l));
-        if (a8 > 4u) {
-            ++alpha_count;
-            if (y8 < 8u)
-                ++dark_alpha_count;
-        }
-        if (y8 >= 2u) {
-            ++luma_hist[y8];
-            ++luma_nonblack;
-            const float hi = std::max({r, g, b});
-            const float lo = std::min({r, g, b});
-            const float sat = hi > 1e-4f ? (hi - lo) / hi : 0.0f;
-            // Weight saturation by luminance * alpha so dark borders do not skew sprite chromaticity.
-            const double w = double{y} * (a8 > 0u ? (static_cast<double>(a8) / 255.0) : 1.0);
-            sat_num += double{sat} * w;
-            sat_den += w;
-        }
-    }
-
     uint32_t grad_hist[256] = {};
     uint32_t grad_samples = 0;
-    for (uint32_t y = 0; y < height; ++y) {
-        const uint32_t yn = std::min(y + 1u, height - 1u);
-        for (uint32_t x = 0; x < width; ++x) {
-            const uint32_t xn = std::min(x + 1u, width - 1u);
+    constexpr float inv255 = 1.0f / 255.0f;
+
+    for (uint32_t y = 0; y < height; y += step_y) {
+        const uint32_t yn = std::min(y + step_y, height - 1u);
+        for (uint32_t x = 0; x < width; x += step_x) {
+            const uint32_t xn = std::min(x + step_x, width - 1u);
             const size_t i0 = size_t{y} * width + x;
             const size_t ix = size_t{y} * width + xn;
             const size_t iy = size_t{yn} * width + x;
-            const float y0 = luma_of(rgba[i0 * 4 + 0], rgba[i0 * 4 + 1], rgba[i0 * 4 + 2]) * (1.0f / 255.0f);
-            const float yx = luma_of(rgba[ix * 4 + 0], rgba[ix * 4 + 1], rgba[ix * 4 + 2]) * (1.0f / 255.0f);
-            const float yy = luma_of(rgba[iy * 4 + 0], rgba[iy * 4 + 1], rgba[iy * 4 + 2]) * (1.0f / 255.0f);
-            const float a0 = rgba[i0 * 4 + 3] * (1.0f / 255.0f);
-            const float ax = rgba[ix * 4 + 3] * (1.0f / 255.0f);
-            const float ay = rgba[iy * 4 + 3] * (1.0f / 255.0f);
+
+            const float r = rgba[i0 * 4 + 0] * inv255;
+            const float g = rgba[i0 * 4 + 1] * inv255;
+            const float b = rgba[i0 * 4 + 2] * inv255;
+            const uint8_t a8 = rgba[i0 * 4 + 3];
+            const float y0 = luma_of(r, g, b);
+            const uint32_t y8 = static_cast<uint32_t>(std::clamp(y0 * 255.0f + 0.5f, 0.0f, 255.0f));
+            if (a8 > 4u) {
+                ++alpha_count;
+                if (y8 < 8u)
+                    ++dark_alpha_count;
+            }
+            if (y8 >= 2u) {
+                ++luma_hist[y8];
+                ++luma_nonblack;
+                const float hi = std::max({r, g, b});
+                const float lo = std::min({r, g, b});
+                const float sat = hi > 1e-4f ? (hi - lo) / hi : 0.0f;
+                // Weight saturation by luminance * alpha so dark borders do not skew sprite chromaticity.
+                const double w = double{y0} * (a8 > 0u ? (static_cast<double>(a8) * inv255) : 1.0);
+                sat_num += double{sat} * w;
+                sat_den += w;
+            }
+
+            const float yx = luma_of(rgba[ix * 4 + 0], rgba[ix * 4 + 1], rgba[ix * 4 + 2]) * inv255;
+            const float yy = luma_of(rgba[iy * 4 + 0], rgba[iy * 4 + 1], rgba[iy * 4 + 2]) * inv255;
+            const float a0 = a8 * inv255;
+            const float ax = rgba[ix * 4 + 3] * inv255;
+            const float ay = rgba[iy * 4 + 3] * inv255;
             const float peak_local = std::max({y0, yx, yy, a0, ax, ay});
-            if (peak_local < 4.0f / 255.0f)
+            if (peak_local < 4.0f * inv255)
                 continue;
-            const float gy = std::hypot(yx - y0, yy - y0);
-            const float ga = std::hypot(ax - a0, ay - a0);
+            const float dyx = yx - y0;
+            const float dyy = yy - y0;
+            const float dax = ax - a0;
+            const float day = ay - a0;
+            const float gy = std::sqrt(dyx * dyx + dyy * dyy);
+            const float ga = std::sqrt(dax * dax + day * day);
             const float gmag = std::clamp(std::max(gy, ga), 0.0f, 1.0f);
-            const uint32_t g8 = static_cast<uint32_t>(std::clamp(std::lround(gmag * 255.0f), 0l, 255l));
+            const uint32_t g8 = static_cast<uint32_t>(std::clamp(gmag * 255.0f + 0.5f, 0.0f, 255.0f));
             ++grad_hist[g8];
             ++grad_samples;
         }
@@ -231,8 +242,8 @@ void compute_stats_from_rgba8(const uint8_t* rgba, uint32_t width, uint32_t heig
     const auto to_u8 = [](double v) { return static_cast<uint8_t>(std::clamp(std::lround(v * 255.0), 0l, 255l)); };
     out.peak_luma = histogram_percentile(luma_hist, luma_nonblack, 98, 100);
     out.mean_sat = sat_den > 1e-6 ? to_u8(sat_num / sat_den) : 0u;
-    out.alpha_cov = to_u8(static_cast<double>(alpha_count) / static_cast<double>(count));
-    out.dark_alpha = to_u8(static_cast<double>(dark_alpha_count) / static_cast<double>(count));
+    out.alpha_cov = to_u8(static_cast<double>(alpha_count) / static_cast<double>(sample_count));
+    out.dark_alpha = to_u8(static_cast<double>(dark_alpha_count) / static_cast<double>(sample_count));
     out.edge_sharp = histogram_percentile(grad_hist, grad_samples, 95, 100);
     out.crisp = out.edge_sharp >= crisp_edge_threshold ? 1u : 0u;
     out.computed = true;
@@ -268,6 +279,12 @@ uint16_t float_to_half(float v) {
 bool compute_effect_texture_stats(sl_texture_format format, uint32_t width, uint32_t height, const void* level0,
                                   EffectTextureStats& out) {
     out = {};
+    if (!level0 || width == 0 || height == 0)
+        return false;
+    if (format == SL_TEXTURE_RGBA8) {
+        compute_stats_from_rgba8(static_cast<const uint8_t*>(level0), width, height, out);
+        return true;
+    }
     Vector<uint8_t> rgba;
     float step[4] = {};
     if (!decode_level0_rgba8(format, width, height, level0, rgba, step))

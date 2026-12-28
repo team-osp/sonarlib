@@ -723,7 +723,7 @@ void sl_render_get_texture_caps(sl_render_texture_caps* out) {
         *out = r->texture_caps();
         return;
     }
-    *out = {0u, 30u, 0u, 1u, 1u, 0u};
+    *out = {0u, 1800u, 0u, 1u, 1u, 0u};
 }
 
 float sl_render_get_widening(void) {

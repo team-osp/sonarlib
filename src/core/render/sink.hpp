@@ -625,7 +625,9 @@ class RenderSink {
     // Any thread: sl_render_get_features, the SL_RENDER_FEATURE_* bits the sink can draw; set once at init.
     virtual uint32_t features() const { return 0; }
     // Any thread: sl_render_get_texture_caps, texture upload preferences for format caches.
-    virtual sl_render_texture_caps texture_caps() const { return {0u, 30u, 0u, 1u, 1u, 0u}; }
+    // Keep unheld GX textures warm for 60 s at 30 fps (30 s at 60 fps) so intermittent CI4/CI8 textures
+    // (explosions, UI prompts, dialogue icons) do not thrash create/destroy/pack-replace every second.
+    virtual sl_render_texture_caps texture_caps() const { return {0u, 1800u, 0u, 1u, 1u, 0u}; }
     // Any thread: why features() lacks SL_RENDER_FEATURE_RAYS: the build has no ray queries, or its GPU has none. Set
     // once at init.
     virtual RaysMissing rays_missing() const { return RaysMissing::unbuilt; }

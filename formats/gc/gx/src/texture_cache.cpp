@@ -23,7 +23,9 @@
 namespace {
 
 constexpr uint64_t texture_seed = 0x736c677874637831; // "slgxtcx1"
-constexpr uint64_t default_frames_kept = 30;          // default frames a texture nothing binds stays cached for
+constexpr uint64_t default_frames_kept = 1800;        // default frames a texture nothing binds stays cached for
+constexpr uint64_t pressure_frames_kept = 30;         // tighter eviction window when cached texture count is high
+constexpr size_t soft_cache_limit = 1536; // high-water mark where long-retained caches trim old unheld entries
 
 // A native texture made from GX levels, found again by their hash.
 struct CachedTexture {
@@ -583,7 +585,9 @@ void sl_gx_texture_cache_frame(sl_gx_texture_cache* cache) {
     cache->names = names;
     sl_render_texture_caps tcaps{};
     sl_render_get_texture_caps(&tcaps);
-    const uint64_t frames_kept = tcaps.cache_frames_kept ? tcaps.cache_frames_kept : default_frames_kept;
+    uint64_t frames_kept = tcaps.cache_frames_kept ? tcaps.cache_frames_kept : default_frames_kept;
+    if (frames_kept > pressure_frames_kept && cache->textures.size() > soft_cache_limit)
+        frames_kept = pressure_frames_kept;
     size_t kept = 0;
     for (size_t i = 0; i < cache->textures.size(); ++i) {
         const CachedTexture t = cache->textures[i];

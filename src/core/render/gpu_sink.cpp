@@ -2316,7 +2316,9 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     }
     sl_render_texture_caps texture_caps() const override {
         const uint8_t bc = device_ && device_->caps().texture_bc ? 1u : 0u;
-        return {0u, 30u, 0u, bc, 1u, 0u};
+        // Keep unheld GX textures warm for 60 s at 30 fps (30 s at 60 fps) so intermittent CI4/CI8 textures
+        // (explosions, UI prompts, dialogue icons) do not thrash create/destroy/pack-replace every second.
+        return {0u, 1800u, 0u, bc, 1u, 0u};
     }
     void stats(sl_render_stats& out) const override {
         out.pipelines = made_.load(std::memory_order_relaxed);
@@ -3288,6 +3290,10 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     gpu::RenderPass* begin_effects_hdr_pass(gpu::CommandBuffer* cmd, bool clear, bool keep);
     bool flush_effects_hdr(gpu::CommandBuffer* cmd, MainPassState& ps, bool resume_main);
     void ensure_effect_dequant(TextureMirror& t);
+    bool improved_effects_wanted() const {
+        return effects_probe_.load(std::memory_order_relaxed) || (lighting_chosen_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0;
+    }
+    void feed_improved_effects(const Resources& resources);
     bool stage_effect_texture(uint32_t id, gpu::Texture* made, uint32_t width, uint32_t height, uint32_t mips,
                               const Vector<uint16_t>& half_texels);
     gpu::GraphicsPipeline* main_zprepass_pipeline(const MeshMirror& mesh, uint8_t cull, bool depth_only = false);
@@ -3897,6 +3903,7 @@ class GpuSink final : public RenderSink, public SwapchainOverlay {
     // replacement with a one-channel texture's swizzle or the reverse.
     mutable Vector<uint64_t> stand_ins_;
     mutable Vector<uint32_t> effect_dequant_ready_;
+    bool improved_effects_fed_ = false; // game thread: live textures populated for SL_LIGHTING_IMPROVED_EFFECTS
     static_assert(std::atomic_ref<uint64_t>::is_always_lock_free);
     static_assert(std::atomic_ref<uint32_t>::is_always_lock_free);
     std::atomic<bool> any_stand_in_{false}; // stand_ins_ holds a texture's
@@ -5487,7 +5494,7 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
     }
     t.texture = made;
     t.orig_format = logical.format;
-    if (!t.copy_target && !dynamic && given) {
+    if (!t.copy_target && !dynamic && given && improved_effects_wanted()) {
         if (compute_effect_texture_stats(logical.format, logical.width, logical.height, given, t.effect_stats))
             std::atomic_ref<uint32_t>(t.effect_stats_packed)
                 .store(pack_effect_texture_stats(t.effect_stats), std::memory_order_release);
@@ -5507,8 +5514,10 @@ void GpuSink::texture_created(uint32_t id, const Texture& logical, const void* d
         const std::lock_guard<std::mutex> lock(staged_.mutex);
         queue_hit_copy(t);
     }
-    // Its alpha as rays test cut-outs by it: of a texture made, as one that is not samples as white.
-    keep_ray_mask(id, logical, given);
+    // Its alpha as rays test cut-outs by it: build the sampled mask on creation only while rays are wanted; if rays
+    // turn on later, feed_rays() builds any missing masks from resources.textures.
+    if (rays_wanted_.load(std::memory_order_relaxed))
+        keep_ray_mask(id, logical, given);
     if (const uint32_t idx = handle_index(id); idx < ray_masks_.size() && ray_masks_[idx].id == id)
         t.alpha_kind = ray_masks_[idx].mask.kind;
     else
@@ -5865,12 +5874,53 @@ void GpuSink::feed_rays(const Resources& resources) {
                       m.index_format == SL_INDEX_NONE ? nullptr : data + size_t{m.vertex_count} * m.vertex_stride,
                       m.terms ? m.term_starts.data() : nullptr, m.terms ? m.term_list.data() : nullptr);
     });
-    // And every live texture's alpha, kept since it was made.
+    // And every live texture's alpha, building any masks skipped while rays were off.
+    resources.textures.for_each([this](uint32_t id, const Texture& tex) {
+        if (tex.released || (tex.flags & (SL_TEXTURE_COPY_TARGET | SL_TEXTURE_DYNAMIC)) != 0)
+            return;
+        const uint32_t idx = handle_index(id);
+        if (idx < ray_masks_.size() && ray_masks_[idx].id != id)
+            keep_ray_mask(id, tex, tex.data.empty() ? nullptr : tex.data.data());
+    });
     for (const KeptMask& k : ray_masks_)
         if (k.id)
             rays_fed_->texture_mask(k.id, k.width, k.height, k.mask, k.words.data());
     classes_want(classes_want_rays, true);
     rays_made_.store(rays_fed_, std::memory_order_release);
+}
+
+void GpuSink::feed_improved_effects(const Resources& resources) {
+    if (!improved_effects_wanted()) {
+        improved_effects_fed_ = false;
+        return;
+    }
+    if (improved_effects_fed_)
+        return;
+    improved_effects_fed_ = true;
+    resources.textures.for_each([this](uint32_t id, const Texture& logical) {
+        if (logical.released || (logical.flags & (SL_TEXTURE_COPY_TARGET | SL_TEXTURE_DYNAMIC)) != 0 ||
+            logical.data.empty())
+            return;
+        const uint32_t idx = handle_index(id);
+        if (idx >= textures_.size())
+            return;
+        TextureMirror& t = textures_[idx];
+        if (t.id != id || !t.texture || t.copy_target)
+            return;
+        if (std::atomic_ref<uint32_t>(t.effect_stats_packed).load(std::memory_order_relaxed) == 0u) {
+            if (compute_effect_texture_stats(logical.format, logical.width, logical.height, logical.data.data(),
+                                             t.effect_stats))
+                std::atomic_ref<uint32_t>(t.effect_stats_packed)
+                    .store(pack_effect_texture_stats(t.effect_stats), std::memory_order_release);
+        }
+        if (!t.effect_tried && t.effect_level0.empty() && logical.width <= 256 && logical.height <= 256 &&
+            logical.format != SL_TEXTURE_BC7) {
+            const uint64_t l0_bytes = texture_level_bytes(logical.format, logical.width, logical.height);
+            if (l0_bytes > 0 && l0_bytes <= logical.data.size() && l0_bytes <= (1u << 20) &&
+                t.effect_level0.resize(static_cast<size_t>(l0_bytes)))
+                std::memcpy(t.effect_level0.data(), logical.data.data(), static_cast<size_t>(l0_bytes));
+        }
+    });
 }
 
 void GpuSink::feed_hits() {
@@ -6632,15 +6682,16 @@ void GpuSink::texture_replaced(uint32_t id, const Texture& replacement, const vo
         texture_kept(id);
         return;
     }
-    // Publish the replacement's physical size and effect statistics before staging so any pack resolution/art adapts
-    // automatically when set.replaced is active (and reverts cleanly to stock stats if packs are disabled or switched).
+    // Publish the replacement's physical size and (only while improved effects are active) its effect statistics before
+    // staging so pack resolution/art adapts without burning game-thread CPU on high-res PNG packs when effects are off.
     const uint32_t packed_phys_size =
         (std::min(replacement.width, 0xFFFFu) & 0xFFFFu) | ((std::min(replacement.height, 0xFFFFu) & 0xFFFFu) << 16u);
-    EffectTextureStats pack_stats{};
-    const uint32_t packed_pack_stats = (data && compute_effect_texture_stats(replacement.format, replacement.width,
-                                                                             replacement.height, data, pack_stats))
-                                           ? pack_effect_texture_stats(pack_stats)
-                                           : 0u;
+    uint32_t packed_pack_stats = 0u;
+    if (improved_effects_wanted() && data) {
+        EffectTextureStats pack_stats{};
+        if (compute_effect_texture_stats(replacement.format, replacement.width, replacement.height, data, pack_stats))
+            packed_pack_stats = pack_effect_texture_stats(pack_stats);
+    }
     std::atomic_ref<uint32_t>(t.pack_size).store(packed_phys_size, std::memory_order_release);
     std::atomic_ref<uint32_t>(t.pack_effect_stats_packed).store(packed_pack_stats, std::memory_order_release);
     replaced_any_.store(true, std::memory_order_relaxed);
@@ -10300,6 +10351,7 @@ void GpuSink::submitted(Frame& frame, const Resources& resources) {
     classes_want(classes_want_improved_effects_chosen, (lighting_chosen_ & SL_LIGHTING_IMPROVED_EFFECTS) != 0);
     classes_want(classes_want_bounce_chosen, bounce_chosen_);
     feed_rays(resources);
+    feed_improved_effects(resources);
     feed_hits();
     checks_.submitted(frame, resources);
     mirror_frame_meshes(frame);
