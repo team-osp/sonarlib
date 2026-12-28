@@ -782,6 +782,7 @@ sl_tick_wait
 sl_time_now_ns
 sl_time_sleep_ns
 sl_time_sleep_until_ns
+sl_ui_add_drop_handler
 sl_ui_add_font
 sl_ui_add_markup_page
 sl_ui_add_page
@@ -796,6 +797,7 @@ sl_ui_is_initialized
 sl_ui_is_visible
 sl_ui_notify
 sl_ui_open
+sl_ui_remove_drop_handler
 sl_ui_remove_page
 sl_ui_remove_page_section
 sl_ui_select_page
@@ -866,8 +868,10 @@ sl_window_destroy
 sl_window_frame_begin
 sl_window_frame_records
 sl_window_get_info
+sl_window_has_file_dialog
 sl_window_init
 sl_window_is_initialized
+sl_window_open_file_dialog
 sl_window_present
 sl_window_pump
 sl_window_quit_requested

@@ -175,6 +175,8 @@ class WindowSystem {
     void set_wheel_hook(sl_window_wheel_fn fn, void* user);
     sl_result set_relative_mouse(sl_window window, bool enabled);
     sl_result toggle_fullscreen_bound();
+    bool has_file_dialog() const;
+    sl_result open_file_dialog(sl_window window, const sl_file_dialog_desc& desc, sl_file_dialog_fn fn, void* user);
     // sl_window_settings_bind.
     sl_result settings_bind(sl_window window);
     // A video setting changed in effect: applies it to the bound window. The settings watch's, on the main thread.
@@ -652,6 +654,13 @@ bool window_presents_each_frame(sl_window window);
 // The library's window system, for sl_shutdown: shuts it down after input, so input's last rumble stop still
 // reaches the pads.
 void window_shutdown();
+// Delivers any completed native file dialog callback on the main thread (called from sl_window_pump and sl_ui_frame).
+void window_dispatch_file_dialogs();
+// Cancels an active native file dialog if its callback user pointer matches `user` (for safe page/overlay teardown).
+void window_cancel_file_dialog(void* user);
+// Hook-aware native file dialog entry points used by window_api.cpp.
+int window_has_file_dialog();
+sl_result window_open_file_dialog(sl_window window, const sl_file_dialog_desc& desc, sl_file_dialog_fn fn, void* user);
 // What sl_input_init installs when its descriptor names no rumble backend: rumble on the window system's gamepads,
 // and nothing while the window system is stopped.
 sl_input_backend window_input_backend();

@@ -3,8 +3,10 @@
 #include "ui/overlay.hpp"
 
 #include "fs/file_system.hpp"
+#include "fs/host_io.hpp"
 #include "render/render.hpp"
 #include "runtime/runtime.hpp"
+#include "runtime/window.hpp"
 #include "ui/embedded.hpp"
 #include "ui/graph.hpp"
 #include "ui/layout.hpp"
@@ -265,6 +267,9 @@ bool Overlay::locked_stop(int stop) const {
 }
 
 Overlay::~Overlay() {
+    window_cancel_file_dialog(&saves_page_);
+    window_cancel_file_dialog(&texture_packs_page_);
+    window_cancel_file_dialog(&mods_page_);
     want_classes(false);
     if (gpu_wanted_)
         render_want_gpu_time(false);
@@ -276,6 +281,8 @@ Overlay::~Overlay() {
         mem_delete(pages_[i]);
     for (uint32_t i = 0; i < section_count_; ++i)
         mem_delete(sections_[i]);
+    for (uint32_t i = 0; i < drop_handler_count_; ++i)
+        mem_delete(drop_handlers_[i]);
 }
 
 sl_result Overlay::init(const sl_ui_desc& desc) {
@@ -729,6 +736,10 @@ int Overlay::handle_event(const sl_ui_event& event) {
             modifiers_ = 0; // keys released while unfocused send no event
         return 0;
     }
+    case SL_UI_EVENT_DROP_FILE: {
+        handle_drop_file(event.text);
+        return 1;
+    }
     }
     return 0;
 }
@@ -874,6 +885,10 @@ void Overlay::nav(Nav to) {
     case Nav::right: change_focused(1); break;
     case Nav::accept: accept_focused(); break;
     case Nav::back: {
+        if (pending_drop_.active) {
+            pending_drop_.active = false;
+            break;
+        }
         Page* page = find(current_id_);
         if (page && page->kind == Kind::markup && find_control(page->markup, "back") != nullptr) {
             port_act("back");
@@ -994,6 +1009,11 @@ void Overlay::act(const char* what, const char* value) {
         reset_sheet_position();
     } else if (std::strcmp(what, "close-sheet") == 0) {
         set_visible(false);
+    } else if (std::strcmp(what, "drop-act") == 0) {
+        const unsigned long idx = std::strtoul(value ? value : "", nullptr, 10);
+        drop_act(static_cast<uint32_t>(idx));
+    } else if (std::strcmp(what, "drop-cancel") == 0) {
+        pending_drop_.active = false;
     } else if (std::strcmp(what, "port") == 0) {
         port_act(value);
     } else if (std::strcmp(what, "sec") == 0) {
@@ -1654,6 +1674,11 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
     if (desc.width == 0 || desc.height == 0)
         return SL_ERROR_INVALID_ARGUMENT;
     window_ = desc.window;
+    saves_page_.set_window(window_);
+    texture_packs_page_.set_window(window_);
+    mods_page_.set_window(window_);
+    window_dispatch_file_dialogs();
+    flush_page_notices();
     if (stats_->snap_counts(snap_counts_))
         has_snaps_ = true;
     ++frame_;
@@ -2044,6 +2069,8 @@ Overlay::Page* Overlay::current_page() {
 
 bool Overlay::write_body(Page& page, bool opened) {
     body_.begin();
+    if (pending_drop_.active)
+        write_drop_prompt();
     const bool has_sections = has_page_sections(page.id);
     if (has_sections)
         write_page_sections(page, true, opened);
@@ -2907,6 +2934,373 @@ sl_result Overlay::add_font(const sl_ui_font_desc& desc) {
     }
     (void)fonts_.push_back(Font{data, desc.size}); // reserved above
     return SL_OK;
+}
+
+// ---- Drag-and-drop prompt ----
+
+namespace {
+
+bool drop_ends_with_ci(std::string_view text, std::string_view suffix) {
+    if (text.size() < suffix.size())
+        return false;
+    const size_t off = text.size() - suffix.size();
+    for (size_t i = 0; i < suffix.size(); ++i) {
+        char a = text[off + i];
+        char b = suffix[i];
+        if (a >= 'A' && a <= 'Z')
+            a = static_cast<char>(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z')
+            b = static_cast<char>(b + ('a' - 'A'));
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+bool drop_starts_with_ci(std::string_view text, std::string_view prefix) {
+    if (text.size() < prefix.size())
+        return false;
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        char a = text[i];
+        char b = prefix[i];
+        if (a >= 'A' && a <= 'Z')
+            a = static_cast<char>(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z')
+            b = static_cast<char>(b + ('a' - 'A'));
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+bool is_dolphin_texture_file(std::string_view name) {
+    return drop_starts_with_ci(name, "tex1_") && (drop_ends_with_ci(name, ".png") || drop_ends_with_ci(name, ".dds"));
+}
+
+bool scan_dir_for_textures(const char* dir, uint32_t depth, uint32_t& budget) {
+    struct Ctx {
+        const char* dir;
+        uint32_t depth;
+        uint32_t* budget;
+        bool found = false;
+        char subdirs[8][256];
+        uint32_t subdir_count = 0;
+    } ctx{dir, depth, &budget, false, {}, 0};
+    (void)fs::host_list(
+        dir,
+        [](void* user, const char* name, bool is_dir) -> bool {
+            auto* c = static_cast<Ctx*>(user);
+            if (*c->budget == 0)
+                return false;
+            --(*c->budget);
+            if (!is_dir) {
+                if (is_dolphin_texture_file(name)) {
+                    c->found = true;
+                    return false;
+                }
+            } else if (c->depth > 0 && c->subdir_count < 8) {
+                std::snprintf(c->subdirs[c->subdir_count++], 256, "%s", name);
+            }
+            return true;
+        },
+        &ctx);
+    if (ctx.found)
+        return true;
+    for (uint32_t i = 0; i < ctx.subdir_count && budget > 0; ++i) {
+        char child[SL_FS_PATH_SIZE];
+        std::snprintf(child, sizeof child, "%s/%s", dir, ctx.subdirs[i]);
+        if (scan_dir_for_textures(child, depth - 1, budget))
+            return true;
+    }
+    return false;
+}
+
+void inspect_dropped_folder(const char* dir, bool& looks_mod, bool& looks_tex) {
+    looks_mod = false;
+    looks_tex = false;
+    struct TopCtx {
+        bool looks_mod = false;
+        bool has_textures_dir = false;
+        bool looks_tex = false;
+        uint32_t seen = 0;
+    } top;
+    (void)fs::host_list(
+        dir,
+        [](void* user, const char* name, bool is_dir) -> bool {
+            auto* c = static_cast<TopCtx*>(user);
+            if (++c->seen > 256)
+                return false;
+            const std::string_view sv(name);
+            if (!is_dir) {
+                if (sv == "mod.toml")
+                    c->looks_mod = true;
+                else if (is_dolphin_texture_file(sv))
+                    c->looks_tex = true;
+            } else {
+                if (sv == "files" || sv == "game")
+                    c->looks_mod = true;
+                else if (sv == "textures")
+                    c->has_textures_dir = true;
+            }
+            return true;
+        },
+        &top);
+    looks_mod = top.looks_mod || top.has_textures_dir;
+    looks_tex = top.looks_tex;
+    if (!looks_tex) {
+        uint32_t budget = 512;
+        looks_tex = scan_dir_for_textures(dir, 2, budget);
+    }
+}
+
+} // namespace
+
+sl_result Overlay::add_drop_handler(const sl_ui_drop_handler_desc& desc, sl_ui_drop_handler* out) {
+    if (!desc.inspect || !desc.invoke)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (building_ || drop_handler_count_ == SL_UI_MAX_DROP_HANDLERS)
+        return SL_ERROR_BUSY;
+    DropHandler* handler = mem_new<DropHandler>();
+    if (!handler)
+        return SL_ERROR_OUT_OF_MEMORY;
+    handler->id = next_drop_handler_id_++;
+    handler->order = desc.order;
+    handler->seq = next_drop_handler_seq_++;
+    handler->inspect = desc.inspect;
+    handler->invoke = desc.invoke;
+    handler->user = desc.user;
+    drop_handlers_[drop_handler_count_++] = handler;
+    if (out)
+        *out = sl_ui_drop_handler{handler->id};
+    return SL_OK;
+}
+
+sl_result Overlay::remove_drop_handler(sl_ui_drop_handler handle) {
+    if (!handle.id)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (building_)
+        return SL_ERROR_BUSY;
+    for (uint32_t i = 0; i < drop_handler_count_; ++i) {
+        if (drop_handlers_[i]->id == handle.id) {
+            if (pending_drop_.active) {
+                for (uint32_t j = 0; j < pending_drop_.option_count; ++j)
+                    if (pending_drop_.options[j].handler_id == handle.id) {
+                        pending_drop_.active = false;
+                        break;
+                    }
+            }
+            mem_delete(drop_handlers_[i]);
+            for (uint32_t j = i + 1; j < drop_handler_count_; ++j)
+                drop_handlers_[j - 1] = drop_handlers_[j];
+            drop_handlers_[--drop_handler_count_] = nullptr;
+            return SL_OK;
+        }
+    }
+    return SL_ERROR_INVALID_ARGUMENT;
+}
+
+void Overlay::flush_page_notices() {
+    bool warn = false;
+    {
+        char notice[SavesPage::notice_size];
+        if (saves_page_.take_notice(notice, warn))
+            toast(notice, warn);
+    }
+    {
+        char notice[TexturePacksPage::notice_size];
+        if (texture_packs_page_.take_notice(notice, warn))
+            toast(notice, warn);
+    }
+    {
+        char notice[ModsPage::notice_size];
+        if (mods_page_.take_notice(notice, warn))
+            toast(notice, warn);
+    }
+}
+
+void Overlay::handle_drop_file(const char* raw_path) {
+    if (!raw_path || !raw_path[0])
+        return;
+    std::string_view sv(raw_path);
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
+        sv.remove_prefix(1);
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
+        sv.remove_suffix(1);
+    if (sv.size() >= 2 && ((sv.front() == '"' && sv.back() == '"') || (sv.front() == '\'' && sv.back() == '\''))) {
+        sv.remove_prefix(1);
+        sv.remove_suffix(1);
+    }
+    while (sv.size() > 1 && (sv.back() == '/' || sv.back() == '\\'))
+        sv.remove_suffix(1);
+    if (sv.empty() || sv.size() >= SL_FS_PATH_SIZE)
+        return;
+
+    PendingDrop drop{};
+    std::memcpy(drop.path, sv.data(), sv.size());
+    drop.path[sv.size()] = '\0';
+
+    const fs::HostEntry st = fs::host_stat(drop.path);
+    if (st.kind == fs::HostKind::missing) {
+        toast("Dropped path could not be found", true);
+        return;
+    }
+    drop.is_directory = st.kind == fs::HostKind::directory;
+
+    const size_t sep = sv.find_last_of("/\\");
+    const std::string_view base = sep == std::string_view::npos ? sv : sv.substr(sep + 1);
+    std::snprintf(drop.name, sizeof drop.name, "%.*s", static_cast<int>(base.size()), base.data());
+
+    const auto add_option = [&](uint32_t handler_id, const char* id, const char* label, bool primary) {
+        if (!id || !id[0] || !label || !label[0] || drop.option_count >= PendingDrop::max_options)
+            return;
+        PendingDrop::Option& opt = drop.options[drop.option_count++];
+        opt.handler_id = handler_id;
+        std::snprintf(opt.id, sizeof opt.id, "%s", id);
+        std::snprintf(opt.label, sizeof opt.label, "%s", label);
+        opt.primary = primary;
+    };
+
+    // Query registered kit/port drop handlers in (order, seq) order.
+    DropHandler* ordered[SL_UI_MAX_DROP_HANDLERS];
+    const uint32_t hcount = drop_handler_count_;
+    for (uint32_t i = 0; i < hcount; ++i)
+        ordered[i] = drop_handlers_[i];
+    std::sort(ordered, ordered + hcount, [](const DropHandler* a, const DropHandler* b) {
+        return a->order != b->order ? a->order < b->order : a->seq < b->seq;
+    });
+    const bool was_building = building_;
+    building_ = true;
+    for (uint32_t i = 0; i < hcount; ++i) {
+        sl_ui_drop_offer offer{};
+        ordered[i]->inspect(ordered[i]->user, drop.path, drop.is_directory ? 1 : 0, &offer);
+        const uint32_t count = std::min<uint32_t>(offer.option_count, SL_UI_DROP_MAX_OPTIONS);
+        if (count > 0 && !drop.summary[0] && offer.summary && offer.summary[0])
+            std::snprintf(drop.summary, sizeof drop.summary, "%s", offer.summary);
+        for (uint32_t k = 0; k < count; ++k)
+            add_option(ordered[i]->id, offer.options[k].id, offer.options[k].label, offer.options[k].primary != 0);
+    }
+    building_ = was_building;
+
+    // Built-in offers: folders (Texture Pack / Mod) and .slsave files.
+    if (drop.is_directory) {
+        bool looks_mod = false, looks_tex = false;
+        inspect_dropped_folder(drop.path, looks_mod, looks_tex);
+        if (looks_mod && !looks_tex) {
+            if (!drop.summary[0])
+                std::snprintf(drop.summary, sizeof drop.summary,
+                              "Detected mod folder (mod.toml / files/). Existing files will not be altered.");
+            add_option(0, "builtin-mod", "Add as Mod", true);
+            add_option(0, "builtin-texpack", "Add as Texture Pack", false);
+        } else if (looks_tex && !looks_mod) {
+            if (!drop.summary[0])
+                std::snprintf(drop.summary, sizeof drop.summary, "Detected Dolphin texture pack (tex1_*.png / .dds).");
+            add_option(0, "builtin-texpack", "Add as Texture Pack", true);
+            add_option(0, "builtin-mod", "Add as Mod", false);
+        } else if (looks_mod && looks_tex) {
+            if (!drop.summary[0])
+                std::snprintf(drop.summary, sizeof drop.summary,
+                              "Detected both mod files and textures. Choose how to load this folder:");
+            add_option(0, "builtin-mod", "Add as Mod", true);
+            add_option(0, "builtin-texpack", "Add as Texture Pack", false);
+        } else {
+            if (!drop.summary[0])
+                std::snprintf(drop.summary, sizeof drop.summary,
+                              "Folder dropped. Choose whether to load it as a Texture Pack or a Mod:");
+            add_option(0, "builtin-texpack", "Add as Texture Pack", true);
+            add_option(0, "builtin-mod", "Add as Mod", false);
+        }
+    } else if (drop_ends_with_ci(sv, ".slsave") && saves_page_.has_store()) {
+        if (!drop.summary[0])
+            std::snprintf(drop.summary, sizeof drop.summary,
+                          "Sonarlib save container (.slsave). Existing saves will not be overwritten until you "
+                          "confirm.");
+        add_option(0, "builtin-slsave", "Open in Saves Importer", true);
+    }
+
+    if (drop.option_count == 0) {
+        if (drop_ends_with_ci(sv, ".zip") || drop_ends_with_ci(sv, ".7z") || drop_ends_with_ci(sv, ".rar") ||
+            drop_ends_with_ci(sv, ".tar") || drop_ends_with_ci(sv, ".gz") || drop_ends_with_ci(sv, ".xz"))
+            toast("Extract archive files first, then drop the folder or save file inside.", true);
+        else
+            toast("Unsupported file. Drop a texture pack/mod folder or a save file (.slsave, .raw, .gcp, .gci, .gcs, "
+                  ".sav).",
+                  true);
+        return;
+    }
+
+    drop.active = true;
+    pending_drop_ = drop;
+    if (!visible_)
+        set_visible(true);
+    std::snprintf(focus_id_, sizeof focus_id_, "drop-opt-0");
+    scroll_focus_ = true;
+}
+
+void Overlay::write_drop_prompt() {
+    body_.open("div", "drop-confirm", "confirm");
+    body_.leaf("p", "drop-ask", nullptr);
+    body_.raw(pending_drop_.is_directory ? "<b>Dropped folder:</b> &quot;" : "<b>Dropped file:</b> &quot;");
+    body_.text(pending_drop_.name);
+    body_.raw("&quot; &#x2014; what would you like to do?");
+    body_.leaf("p", "drop-path", "sub");
+    body_.text(pending_drop_.path);
+    if (pending_drop_.summary[0]) {
+        body_.leaf("p", "drop-summary", nullptr);
+        body_.text(pending_drop_.summary);
+    }
+    body_.open("div", "drop-btns", "btns");
+    char id[24], val[16];
+    for (uint32_t i = 0; i < pending_drop_.option_count; ++i) {
+        const PendingDrop::Option& opt = pending_drop_.options[i];
+        std::snprintf(id, sizeof id, "drop-opt-%u", i);
+        std::snprintf(val, sizeof val, "%u", i);
+        body_.stop("div", id, opt.primary ? "btn primary" : "btn", action_stop(StopKind::button, "drop-act", val));
+        body_.text(opt.label);
+    }
+    body_.stop("div", "drop-cancel", "btn", action_stop(StopKind::button, "drop-cancel", nullptr));
+    body_.raw("Cancel");
+    body_.close();
+    body_.close();
+}
+
+void Overlay::drop_act(uint32_t index) {
+    if (!pending_drop_.active || index >= pending_drop_.option_count)
+        return;
+    const PendingDrop::Option chosen = pending_drop_.options[index];
+    char path[SL_FS_PATH_SIZE];
+    std::memcpy(path, pending_drop_.path, sizeof path);
+    pending_drop_.active = false;
+
+    if (chosen.handler_id == 0) {
+        if (std::strcmp(chosen.id, "builtin-texpack") == 0) {
+            if (const sl_ui_page p = find_page("Texture Packs"); p.id)
+                (void)select_page(p);
+            (void)texture_packs_page_.add_folder(path);
+            flush_page_notices();
+        } else if (std::strcmp(chosen.id, "builtin-mod") == 0) {
+            if (const sl_ui_page p = find_page("Mods"); p.id)
+                (void)select_page(p);
+            (void)mods_page_.add_folder(path);
+            flush_page_notices();
+        } else if (std::strcmp(chosen.id, "builtin-slsave") == 0) {
+            if (const sl_ui_page p = find_page("Saves"); p.id)
+                (void)select_page(p);
+            saves_page_.prepare_import_path(path);
+            toast("Loaded into Saves importer — review Save name and click Import");
+        }
+        return;
+    }
+
+    for (uint32_t i = 0; i < drop_handler_count_; ++i) {
+        if (drop_handlers_[i]->id == chosen.handler_id) {
+            DropHandler* h = drop_handlers_[i];
+            const bool was_building = building_;
+            building_ = true;
+            h->invoke(h->user, path, chosen.id);
+            building_ = was_building;
+            return;
+        }
+    }
 }
 
 // ---- What tests read ----

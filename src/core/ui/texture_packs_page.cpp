@@ -3,6 +3,7 @@
 // add from folder path, and live reload.
 #include "ui/pages.hpp"
 
+#include <sonar/fs.h>
 #include <sonar/render.h>
 #include <sonar/settings.h>
 
@@ -35,6 +36,38 @@ void TexturePacksPage::refresh() {
 void TexturePacksPage::field(const char* name, const char* text) {
     if (std::strcmp(name, "tp-add-path") == 0)
         std::snprintf(add_path_, sizeof add_path_, "%s", text ? text : "");
+}
+
+sl_result TexturePacksPage::add_folder(const char* path) {
+    if (!path || !path[0]) {
+        set_notice("Select or enter a texture pack folder path first", true);
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    const sl_result r = sl_texture_pack_add(path);
+    char msg[notice_size];
+    if (r == SL_OK) {
+        std::snprintf(msg, sizeof msg, "Loaded texture pack");
+        add_path_[0] = '\0';
+    } else if (r == SL_ERROR_NOT_FOUND) {
+        std::snprintf(msg, sizeof msg, "Folder not found: pick a directory containing tex1_*.png/.dds");
+    } else {
+        std::snprintf(msg, sizeof msg, "Could not load pack: %s", sl_result_string(r));
+    }
+    set_notice(msg, r != SL_OK);
+    refresh();
+    return r;
+}
+
+void TexturePacksPage::on_folder_picked(void* user, sl_file_dialog_status status, const char* path) {
+    auto* page = static_cast<TexturePacksPage*>(user);
+    if (!page || status == SL_FILE_DIALOG_CANCELLED)
+        return;
+    if (status != SL_FILE_DIALOG_OK || !path || !path[0]) {
+        page->set_notice("Could not pick texture pack folder", true);
+        return;
+    }
+    std::snprintf(page->add_path_, sizeof page->add_path_, "%s", path);
+    (void)page->add_folder(page->add_path_);
 }
 
 void TexturePacksPage::write(Markup& m, bool opened, Snapshot& snapshot, const SettingRules& rules) {
@@ -111,13 +144,29 @@ void TexturePacksPage::write(Markup& m, bool opened, Snapshot& snapshot, const S
     m.raw("Load texture pack");
     m.open("div", "tp-add-box", "rows");
     m.stop("div", "tp-path-row", "field-row", action_stop(StopKind::field, "", "tp-path-in"));
-    m.raw("<span class=\"k\">Folder path</span><input type=\"text\" class=\"field wide\" id=\"tp-path-in\" "
+    m.raw("<span class=\"k\">Pack folder</span><input type=\"text\" class=\"field wide\" id=\"tp-path-in\" "
           "data-field=\"tp-add-path\" value=\"");
     m.text(add_path_);
     m.raw("\"/>");
+    m.leaf("div", "tp-path-hint", "hint-line");
+    m.raw("<b>Format:</b> Dolphin texture pack folder containing <span class=\"mono\">tex1_*.png</span> or "
+          "<span class=\"mono\">tex1_*.dds</span> files (subfolders scanned automatically). "
+          "<b>Path:</b> Browse, drag &amp; drop a folder onto the window, or enter an OS folder path or "
+          "<span class=\"mono\">user:textures/&lt;pack&gt;</span>.");
+    char user_dir[SL_FS_PATH_SIZE];
+    if (sl_fs_user_dir(SL_USER_DIR_DATA, user_dir, sizeof user_dir, nullptr) == SL_OK && user_dir[0]) {
+        m.raw(" Auto-scan folder: <span class=\"mono\">");
+        m.text(user_dir);
+        m.raw("/textures</span>");
+    }
     m.close();
     m.open("div", "tp-add-btns", "btns");
-    m.stop("div", "tp-add-btn", "btn primary", action_stop(StopKind::button, "tp-add", nullptr));
+    if (sl_window_has_file_dialog()) {
+        m.stop("div", "tp-browse-btn", "btn primary", action_stop(StopKind::button, "tp-browse", nullptr));
+        m.raw("Browse Folder&#x2026;");
+    }
+    m.stop("div", "tp-add-btn", sl_window_has_file_dialog() ? "btn" : "btn primary",
+           action_stop(StopKind::button, "tp-add", nullptr));
     m.raw("Add &amp; Load Pack");
     m.stop("div", "tp-rescan-btn", "btn", action_stop(StopKind::button, "tp-reload", nullptr));
     m.raw("Rescan Packs");
@@ -162,21 +211,21 @@ bool TexturePacksPage::act(const char* act, const char* value) {
         refresh();
         return true;
     }
+    if (std::strcmp(act, "tp-browse") == 0) {
+        sl_file_dialog_desc desc{};
+        desc.kind = SL_FILE_DIALOG_OPEN_FOLDER;
+        desc.title = "Select Texture Pack Folder";
+        desc.default_location = "user:textures/";
+        desc.accept_label = "Select Folder";
+        const sl_result r = sl_window_open_file_dialog(window_, &desc, on_folder_picked, this);
+        if (r != SL_OK)
+            set_notice(r == SL_ERROR_BUSY ? "Close the open file dialog first"
+                                          : "Native folder picker unavailable; enter a folder path",
+                       true);
+        return true;
+    }
     if (std::strcmp(act, "tp-add") == 0) {
-        if (!add_path_[0]) {
-            set_notice("Enter a texture pack folder path first", true);
-            return true;
-        }
-        const sl_result r = sl_texture_pack_add(add_path_);
-        char msg[notice_size];
-        if (r == SL_OK) {
-            std::snprintf(msg, sizeof msg, "Loaded texture pack");
-            add_path_[0] = '\0';
-        } else {
-            std::snprintf(msg, sizeof msg, "Could not load pack: %s", sl_result_string(r));
-        }
-        set_notice(msg, r != SL_OK);
-        refresh();
+        (void)add_folder(add_path_);
         return true;
     }
     if (std::strcmp(act, "tp-reload") == 0) {

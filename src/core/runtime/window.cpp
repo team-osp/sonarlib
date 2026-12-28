@@ -15,6 +15,7 @@
 #include <sonar/base/sized.h>
 #include <sonar/dev/input_script.h>
 #include <sonar/dev/render.h>
+#include <sonar/dev/window.h>
 #include <sonar/fs.h>
 #include <sonar/log.h>
 #include <sonar/rate.h>
@@ -37,6 +38,10 @@
 #include <span>
 
 namespace sonar {
+
+bool file_dialog_active();
+void cancel_file_dialog();
+
 namespace {
 
 constexpr const char* log_module = "window";
@@ -1419,6 +1424,7 @@ void WindowSystem::shutdown() {
     wheel_hook_user_ = nullptr;
     relative_mouse_ = false;
     relative_mouse_applied_ = false;
+    cancel_file_dialog();
     platform::shutdown();
     default_gpu_ = image_device_ = nullptr;
     image_ = nullptr;
@@ -2026,7 +2032,7 @@ void WindowSystem::tell(Device& d, const Held& target, uint64_t time_ns) {
 void WindowSystem::update_pointer() {
     bool hide = false;
     bool want_relative = false;
-    if (const Window* w = windows_.get(bound_); w && !w->is_virtual && wants_ == 0) {
+    if (const Window* w = windows_.get(bound_); w && !w->is_virtual && wants_ == 0 && !file_dialog_active()) {
         platform::WindowState state;
         hide = platform::window_state(w->id, &state) && state.mode != platform::WindowMode::windowed;
         want_relative = relative_mouse_;
@@ -2045,15 +2051,17 @@ void WindowSystem::update_pointer() {
 
 sl_result WindowSystem::pump() {
     // Drained near a partition's deadline (PumpRule), and always while the overlay is shown, which answers each
-    // present, or when input started since the last pump. Now is the present's time on the runtime's clock. A pump
-    // that does not drain still takes a device script's close and runs input's update, as each pump did.
+    // present, while a native file dialog is active (Linux XDG Portal delivers via D-Bus / SDL events), or when input
+    // started since the last pump. Now is the present's time on the runtime's clock. A pump that does not drain still
+    // takes a device script's close, dispatches completed file dialogs, and runs input's update, as each pump did.
     const uint64_t generation = input_generation();
 #if defined(SL_PLATFORM_CONSOLE)
     const bool force_drain = true;
 #else
-    const bool force_drain = generation != input_generation_ || overlay_visible();
+    const bool force_drain = generation != input_generation_ || overlay_visible() || file_dialog_active();
 #endif
     if (!pump_rule_.drains(runtime_frame_time(sl_time_now_ns()), runtime_next_partition_deadline(), force_drain)) {
+        window_dispatch_file_dialogs();
         take_script_requests();
         sl_input_update();
         return SL_OK;
@@ -2140,6 +2148,16 @@ sl_result WindowSystem::pump() {
         if (count < poll_batch)
             break;
     }
+    char drop_path[SL_FS_PATH_SIZE];
+    uint32_t drop_window = 0;
+    while (platform::poll_dropped_file(&drop_window, drop_path, sizeof drop_path)) {
+        sl_ui_event ui{};
+        ui.type = SL_UI_EVENT_DROP_FILE;
+        ui.text = drop_path;
+        if (route(ui))
+            follow_wants(TimeMap::now().rt_now);
+    }
+    window_dispatch_file_dialogs();
     take_script_requests();
     update_pointer();
     sl_input_update();
@@ -3055,4 +3073,352 @@ void* WindowSystem::primary_native_window() const {
     return found;
 }
 
+// ---- Native file dialogs --------------------------------------------------------------------------------------------
+
+namespace {
+
+struct FileDialogHub {
+    std::mutex mutex;
+    bool active = false;
+    bool completed = false;
+    uint32_t active_token = 0;
+    uint32_t next_token = 1;
+    sl_file_dialog_fn fn = nullptr;
+    void* user = nullptr;
+    sl_file_dialog_status status = SL_FILE_DIALOG_CANCELLED;
+    char path[SL_FS_PATH_SIZE] = {};
+    sl_file_dialog_hook_fn hook = nullptr;
+    void* hook_user = nullptr;
+};
+
+FileDialogHub& dialog_hub() {
+    static FileDialogHub hub;
+    return hub;
+}
+
+void on_platform_file_dialog(void* user, platform::FileDialogStatus status, const char* path, const char* error) {
+    const auto token = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(user));
+    if (status == platform::FileDialogStatus::error && error && error[0])
+        SL_WARN(log_module, "native file dialog failed: %s", error);
+    FileDialogHub& hub = dialog_hub();
+    std::lock_guard lock(hub.mutex);
+    if (!hub.active || hub.active_token != token)
+        return;
+    switch (status) {
+    case platform::FileDialogStatus::ok: hub.status = SL_FILE_DIALOG_OK; break;
+    case platform::FileDialogStatus::cancelled: hub.status = SL_FILE_DIALOG_CANCELLED; break;
+    case platform::FileDialogStatus::error: hub.status = SL_FILE_DIALOG_ERROR; break;
+    }
+    std::snprintf(hub.path, sizeof hub.path, "%s", path ? path : "");
+    hub.completed = true;
+}
+
+// Resolves a `user:` or `config:` default_location to a host path so OS file pickers open in the player's actual
+// directory. Falls back to the base user dir when a requested subfolder does not exist yet.
+bool resolve_dialog_location(const char* raw, char (&out)[SL_FS_PATH_SIZE]) {
+    if (!raw || !raw[0])
+        return false;
+    sl_user_dir_kind kind = SL_USER_DIR_DATA;
+    const char* rest = nullptr;
+    if (std::strncmp(raw, "user:", 5) == 0) {
+        kind = SL_USER_DIR_DATA;
+        rest = raw + 5;
+    } else if (std::strncmp(raw, "config:", 7) == 0) {
+        kind = SL_USER_DIR_CONFIG;
+        rest = raw + 7;
+    } else {
+        const size_t len = std::strlen(raw);
+        if (len >= SL_FS_PATH_SIZE)
+            return false;
+        std::memcpy(out, raw, len + 1);
+        return true;
+    }
+    while (*rest == '/' || *rest == '\\')
+        ++rest;
+    char base[SL_FS_PATH_SIZE];
+    if (sl_fs_user_dir(kind, base, sizeof base, nullptr) != SL_OK || !base[0])
+        return false;
+    size_t base_len = std::strlen(base);
+    while (base_len > 1 && (base[base_len - 1] == '/' || base[base_len - 1] == '\\'))
+        base[--base_len] = '\0';
+    const auto write_joined = [&](const char* tail, size_t tail_len) -> bool {
+        if (base_len + 1 + tail_len >= SL_FS_PATH_SIZE)
+            return false;
+        std::memcpy(out, base, base_len);
+        out[base_len] = '/';
+        if (tail_len > 0)
+            std::memcpy(out + base_len + 1, tail, tail_len);
+        out[base_len + 1 + tail_len] = '\0';
+        return true;
+    };
+    const size_t rest_len = std::strlen(rest);
+    if (rest_len == 0)
+        return write_joined("", 0);
+    if (!write_joined(rest, rest_len))
+        return false;
+    const bool trailing_sep = rest[rest_len - 1] == '/' || rest[rest_len - 1] == '\\';
+    if (trailing_sep) {
+        char probe[SL_FS_PATH_SIZE];
+        std::memcpy(probe, out, base_len + 1 + rest_len + 1);
+        size_t plen = base_len + 1 + rest_len;
+        while (plen > 1 && (probe[plen - 1] == '/' || probe[plen - 1] == '\\'))
+            probe[--plen] = '\0';
+        if (fs::host_stat(probe).kind != fs::HostKind::directory)
+            return write_joined("", 0);
+    } else {
+        char dir[SL_FS_PATH_SIZE];
+        std::memcpy(dir, out, base_len + 1 + rest_len + 1);
+        char* slash = std::strrchr(dir, '/');
+        char* bslash = std::strrchr(dir, '\\');
+        if (bslash && (!slash || bslash > slash))
+            slash = bslash;
+        if (slash) {
+            const char* leaf = slash + 1;
+            const size_t leaf_len = std::strlen(leaf);
+            *slash = '\0';
+            if (fs::host_stat(dir).kind != fs::HostKind::directory)
+                return write_joined(leaf, leaf_len);
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool file_dialog_active() {
+    FileDialogHub& hub = dialog_hub();
+    std::lock_guard lock(hub.mutex);
+    return hub.active;
+}
+
+void cancel_file_dialog() {
+    FileDialogHub& hub = dialog_hub();
+    std::lock_guard lock(hub.mutex);
+    hub.active = false;
+    hub.completed = false;
+    hub.active_token = ++hub.next_token;
+    hub.fn = nullptr;
+    hub.user = nullptr;
+    hub.path[0] = '\0';
+}
+
+void window_cancel_file_dialog(void* user) {
+    FileDialogHub& hub = dialog_hub();
+    std::lock_guard lock(hub.mutex);
+    if (hub.active && hub.user == user) {
+        hub.active = false;
+        hub.completed = false;
+        hub.active_token = ++hub.next_token;
+        hub.fn = nullptr;
+        hub.user = nullptr;
+        hub.path[0] = '\0';
+    }
+}
+
+bool WindowSystem::has_file_dialog() const { return platform::file_dialog_available(); }
+
+sl_result WindowSystem::open_file_dialog(sl_window window, const sl_file_dialog_desc& desc, sl_file_dialog_fn fn,
+                                         void* user) {
+    uint32_t platform_window = 0;
+    if (window.id != 0) {
+        const Window* w = windows_.get(window);
+        if (!w)
+            return SL_ERROR_INVALID_ARGUMENT;
+        if (!w->is_virtual)
+            platform_window = w->id;
+    } else if (const Window* b = windows_.get(bound_); b && !b->is_virtual) {
+        platform_window = b->id;
+    } else {
+        windows_.for_each([&](uint32_t, const Window& w) {
+            if (!platform_window && !w.is_virtual && w.id)
+                platform_window = w.id;
+        });
+    }
+    if (!platform::file_dialog_available())
+        return SL_ERROR_UNSUPPORTED;
+
+    platform::FileDialogDesc pdesc{};
+    switch (desc.kind) {
+    case SL_FILE_DIALOG_OPEN_FILE: pdesc.kind = platform::FileDialogKind::open_file; break;
+    case SL_FILE_DIALOG_SAVE_FILE: pdesc.kind = platform::FileDialogKind::save_file; break;
+    case SL_FILE_DIALOG_OPEN_FOLDER: pdesc.kind = platform::FileDialogKind::open_folder; break;
+    default: return SL_ERROR_INVALID_ARGUMENT;
+    }
+    pdesc.window = platform_window;
+    pdesc.title = desc.title;
+    pdesc.accept_label = desc.accept_label;
+    char resolved_loc[SL_FS_PATH_SIZE];
+    if (resolve_dialog_location(desc.default_location, resolved_loc))
+        pdesc.default_location = resolved_loc;
+
+    Vector<platform::FileDialogFilter> pfilters;
+    if (desc.kind != SL_FILE_DIALOG_OPEN_FOLDER && desc.filter_count > 0) {
+        if (!desc.filters)
+            return SL_ERROR_INVALID_ARGUMENT;
+        if (!pfilters.reserve(desc.filter_count))
+            return SL_ERROR_OUT_OF_MEMORY;
+        for (uint32_t i = 0; i < desc.filter_count; ++i) {
+            if (!desc.filters[i].name || !desc.filters[i].name[0] || !desc.filters[i].pattern ||
+                !desc.filters[i].pattern[0])
+                return SL_ERROR_INVALID_ARGUMENT;
+            if (!pfilters.push_back(platform::FileDialogFilter{desc.filters[i].name, desc.filters[i].pattern}))
+                return SL_ERROR_OUT_OF_MEMORY;
+        }
+        pdesc.filters = pfilters.data();
+        pdesc.filter_count = static_cast<uint32_t>(pfilters.size());
+    }
+
+    FileDialogHub& hub = dialog_hub();
+    uint32_t token = 0;
+    {
+        std::lock_guard lock(hub.mutex);
+        if (hub.active)
+            return SL_ERROR_BUSY;
+        token = ++hub.next_token;
+        if (token == 0)
+            token = ++hub.next_token;
+        hub.active = true;
+        hub.completed = false;
+        hub.active_token = token;
+        hub.fn = fn;
+        hub.user = user;
+        hub.path[0] = '\0';
+    }
+
+    const sl_result r = platform::show_file_dialog(pdesc, on_platform_file_dialog,
+                                                   reinterpret_cast<void*>(static_cast<uintptr_t>(token)));
+    if (r != SL_OK) {
+        std::lock_guard lock(hub.mutex);
+        if (hub.active_token == token) {
+            hub.active = false;
+            hub.completed = false;
+            hub.fn = nullptr;
+            hub.user = nullptr;
+        }
+    }
+    return r;
+}
+
+int window_has_file_dialog() {
+    {
+        FileDialogHub& hub = dialog_hub();
+        std::lock_guard lock(hub.mutex);
+        if (hub.hook)
+            return 1;
+    }
+    WindowSystem* ws = window_system();
+    return ws && ws->has_file_dialog() ? 1 : 0;
+}
+
+sl_result window_open_file_dialog(sl_window window, const sl_file_dialog_desc& desc, sl_file_dialog_fn fn, void* user) {
+    if (!fn)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (desc.kind != SL_FILE_DIALOG_OPEN_FILE && desc.kind != SL_FILE_DIALOG_SAVE_FILE &&
+        desc.kind != SL_FILE_DIALOG_OPEN_FOLDER)
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (desc.filter_count > 0 && !desc.filters)
+        return SL_ERROR_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < desc.filter_count; ++i)
+        if (!desc.filters[i].name || !desc.filters[i].name[0] || !desc.filters[i].pattern ||
+            !desc.filters[i].pattern[0])
+            return SL_ERROR_INVALID_ARGUMENT;
+
+    sl_file_dialog_hook_fn hook = nullptr;
+    void* hook_user = nullptr;
+    uint32_t token = 0;
+    {
+        FileDialogHub& hub = dialog_hub();
+        std::lock_guard lock(hub.mutex);
+        hook = hub.hook;
+        hook_user = hub.hook_user;
+        if (hook) {
+            if (hub.active)
+                return SL_ERROR_BUSY;
+            token = ++hub.next_token;
+            if (token == 0)
+                token = ++hub.next_token;
+            hub.active = true;
+            hub.completed = false;
+            hub.active_token = token;
+            hub.fn = fn;
+            hub.user = user;
+            hub.path[0] = '\0';
+        }
+    }
+    if (hook) {
+        sl_file_dialog_desc forwarded = desc;
+        char resolved_loc[SL_FS_PATH_SIZE];
+        if (resolve_dialog_location(desc.default_location, resolved_loc))
+            forwarded.default_location = resolved_loc;
+        const sl_result r = hook(hook_user, &forwarded);
+        if (r != SL_OK) {
+            FileDialogHub& hub = dialog_hub();
+            std::lock_guard lock(hub.mutex);
+            if (hub.active_token == token) {
+                hub.active = false;
+                hub.completed = false;
+                hub.fn = nullptr;
+                hub.user = nullptr;
+            }
+        }
+        return r;
+    }
+
+    WindowSystem* ws = window_system();
+    if (!ws)
+        return SL_ERROR_NOT_INITIALIZED;
+    return ws->open_file_dialog(window, desc, fn, user);
+}
+
+void window_dispatch_file_dialogs() {
+    sl_file_dialog_fn fn = nullptr;
+    void* user = nullptr;
+    sl_file_dialog_status status = SL_FILE_DIALOG_CANCELLED;
+    char path[SL_FS_PATH_SIZE] = {};
+    {
+        FileDialogHub& hub = dialog_hub();
+        std::lock_guard lock(hub.mutex);
+        if (!hub.active || !hub.completed)
+            return;
+        fn = hub.fn;
+        user = hub.user;
+        status = hub.status;
+        std::memcpy(path, hub.path, sizeof path);
+        hub.active = false;
+        hub.completed = false;
+        hub.fn = nullptr;
+        hub.user = nullptr;
+        hub.path[0] = '\0';
+    }
+    if (fn)
+        fn(user, status, path);
+}
+
 } // namespace sonar
+
+extern "C" {
+
+void sl_window_set_file_dialog_hook(sl_file_dialog_hook_fn fn, void* user) {
+    sonar::FileDialogHub& hub = sonar::dialog_hub();
+    std::lock_guard lock(hub.mutex);
+    hub.hook = fn;
+    hub.hook_user = user;
+    hub.active = false;
+    hub.completed = false;
+    hub.active_token = ++hub.next_token;
+    hub.fn = nullptr;
+    hub.user = nullptr;
+    hub.path[0] = '\0';
+}
+
+void sl_window_complete_file_dialog(sl_file_dialog_status status, const char* path) {
+    sonar::FileDialogHub& hub = sonar::dialog_hub();
+    std::lock_guard lock(hub.mutex);
+    if (!hub.active)
+        return;
+    hub.status = status;
+    std::snprintf(hub.path, sizeof hub.path, "%s", path ? path : "");
+    hub.completed = true;
+}
+
+} // extern "C"

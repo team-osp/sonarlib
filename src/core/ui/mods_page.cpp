@@ -2,6 +2,8 @@
 // The Mods page: discover, add, enable/disable, and reorder data & texture mods.
 #include "ui/pages.hpp"
 
+#include <sonar/fs.h>
+
 #include <cstdio>
 #include <cstring>
 
@@ -32,6 +34,38 @@ void ModsPage::refresh(bool rescan) {
 void ModsPage::field(const char* name, const char* text) {
     if (std::strcmp(name, "md-add-path") == 0)
         std::snprintf(add_path_, sizeof add_path_, "%s", text ? text : "");
+}
+
+sl_result ModsPage::add_folder(const char* path) {
+    if (!path || !path[0]) {
+        set_notice("Select or enter a mod folder path first", true);
+        return SL_ERROR_INVALID_ARGUMENT;
+    }
+    const sl_result r = sl_mods_add(path);
+    char msg[notice_size];
+    if (r == SL_OK) {
+        std::snprintf(msg, sizeof msg, "Added mod");
+        add_path_[0] = '\0';
+    } else if (r == SL_ERROR_NOT_FOUND) {
+        std::snprintf(msg, sizeof msg, "Folder not found: pick a mod folder containing files/ or textures/");
+    } else {
+        std::snprintf(msg, sizeof msg, "Could not add mod: %s", sl_result_string(r));
+    }
+    set_notice(msg, r != SL_OK);
+    refresh(false);
+    return r;
+}
+
+void ModsPage::on_folder_picked(void* user, sl_file_dialog_status status, const char* path) {
+    auto* page = static_cast<ModsPage*>(user);
+    if (!page || status == SL_FILE_DIALOG_CANCELLED)
+        return;
+    if (status != SL_FILE_DIALOG_OK || !path || !path[0]) {
+        page->set_notice("Could not pick mod folder", true);
+        return;
+    }
+    std::snprintf(page->add_path_, sizeof page->add_path_, "%s", path);
+    (void)page->add_folder(page->add_path_);
 }
 
 void ModsPage::write(Markup& m, bool opened) {
@@ -111,13 +145,29 @@ void ModsPage::write(Markup& m, bool opened) {
     m.raw("Add mod folder");
     m.open("div", "md-add-box", "rows");
     m.stop("div", "md-path-row", "field-row", action_stop(StopKind::field, "", "md-path-in"));
-    m.raw("<span class=\"k\">Folder path</span><input type=\"text\" class=\"field wide\" id=\"md-path-in\" "
+    m.raw("<span class=\"k\">Mod folder</span><input type=\"text\" class=\"field wide\" id=\"md-path-in\" "
           "data-field=\"md-add-path\" value=\"");
     m.text(add_path_);
     m.raw("\"/>");
+    m.leaf("div", "md-path-hint", "hint-line");
+    m.raw("<b>Format:</b> Mod folder with <span class=\"mono\">files/</span> (or <span class=\"mono\">game/</span>), "
+          "<span class=\"mono\">textures/</span>, and an optional <span class=\"mono\">mod.toml</span>. "
+          "<b>Path:</b> Browse, drag &amp; drop a folder onto the window, or enter an OS folder path or "
+          "<span class=\"mono\">user:mods/&lt;name&gt;</span>.");
+    char user_dir[SL_FS_PATH_SIZE];
+    if (sl_fs_user_dir(SL_USER_DIR_DATA, user_dir, sizeof user_dir, nullptr) == SL_OK && user_dir[0]) {
+        m.raw(" Auto-scan folder: <span class=\"mono\">");
+        m.text(user_dir);
+        m.raw("/mods</span>");
+    }
     m.close();
     m.open("div", "md-add-btns", "btns");
-    m.stop("div", "md-add-btn", "btn primary", action_stop(StopKind::button, "md-add", nullptr));
+    if (sl_window_has_file_dialog()) {
+        m.stop("div", "md-browse-btn", "btn primary", action_stop(StopKind::button, "md-browse", nullptr));
+        m.raw("Browse Folder&#x2026;");
+    }
+    m.stop("div", "md-add-btn", sl_window_has_file_dialog() ? "btn" : "btn primary",
+           action_stop(StopKind::button, "md-add", nullptr));
     m.raw("Add Mod");
     m.stop("div", "md-rescan-btn", "btn", action_stop(StopKind::button, "md-scan", nullptr));
     m.raw("Rescan Mods");
@@ -162,21 +212,21 @@ bool ModsPage::act(const char* act, const char* value) {
         refresh(false);
         return true;
     }
+    if (std::strcmp(act, "md-browse") == 0) {
+        sl_file_dialog_desc desc{};
+        desc.kind = SL_FILE_DIALOG_OPEN_FOLDER;
+        desc.title = "Select Mod Folder";
+        desc.default_location = "user:mods/";
+        desc.accept_label = "Select Folder";
+        const sl_result r = sl_window_open_file_dialog(window_, &desc, on_folder_picked, this);
+        if (r != SL_OK)
+            set_notice(r == SL_ERROR_BUSY ? "Close the open file dialog first"
+                                          : "Native folder picker unavailable; enter a folder path",
+                       true);
+        return true;
+    }
     if (std::strcmp(act, "md-add") == 0) {
-        if (!add_path_[0]) {
-            set_notice("Enter a mod folder path first", true);
-            return true;
-        }
-        const sl_result r = sl_mods_add(add_path_);
-        char msg[notice_size];
-        if (r == SL_OK) {
-            std::snprintf(msg, sizeof msg, "Added mod");
-            add_path_[0] = '\0';
-        } else {
-            std::snprintf(msg, sizeof msg, "Could not add mod: %s", sl_result_string(r));
-        }
-        set_notice(msg, r != SL_OK);
-        refresh(false);
+        (void)add_folder(add_path_);
         return true;
     }
     if (std::strcmp(act, "md-scan") == 0) {

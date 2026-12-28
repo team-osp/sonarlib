@@ -12,7 +12,10 @@
 #include "ui/ui.hpp"
 
 #include <sonar/dev/render.h>
+#include <sonar/dev/window.h>
 #include <sonar/fs.h>
+#include <sonar/mods.h>
+#include <sonar/render.h>
 #include <sonar/save.h>
 #include <sonar/input.h>
 #include <sonar/log.h>
@@ -32,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <new>
 #include <map>
 #include <set>
@@ -4268,6 +4272,182 @@ TEST_CASE("page sections attach isolated markup, stops, inline buttons, fields a
     REQUIRE_EQ(sl_ui_remove_page_section(sec_a), SL_OK);
     REQUIRE_EQ(sl_ui_remove_page_section(sec_a), SL_ERROR_INVALID_ARGUMENT);
     REQUIRE_EQ(sl_ui_remove_page_section(sec_b), SL_OK);
+}
+
+TEST_CASE("native file dialogs work for saves, texture packs and mods") {
+    struct HookState {
+        int calls = 0;
+        sl_file_dialog_kind last_kind = SL_FILE_DIALOG_OPEN_FILE;
+        std::string last_title;
+        std::string last_location;
+        uint32_t last_filter_count = 0;
+        std::string next_path;
+        sl_file_dialog_status next_status = SL_FILE_DIALOG_OK;
+    } hook;
+
+    sl_window_set_file_dialog_hook(
+        [](void* user, const sl_file_dialog_desc* desc) -> sl_result {
+            auto* h = static_cast<HookState*>(user);
+            ++h->calls;
+            h->last_kind = desc->kind;
+            h->last_title = desc->title ? desc->title : "";
+            h->last_location = desc->default_location ? desc->default_location : "";
+            h->last_filter_count = desc->filter_count;
+            sl_window_complete_file_dialog(h->next_status, h->next_path.c_str());
+            return SL_OK;
+        },
+        &hook);
+
+    sonar::test::TempDir temp("ui_file_dialogs");
+    const std::string temp_root = temp.str();
+    Library library;
+    sl_fs_desc fsd{};
+    fsd.user_root = temp_root.c_str();
+    REQUIRE_EQ(sl_fs_init(&fsd), SL_OK);
+    sl_render_desc rdesc{};
+    rdesc.sink = SL_RENDER_SINK_NULL;
+    REQUIRE_EQ(sl_render_init(&rdesc), SL_OK);
+
+    // 1. Saves: native Save/Open file dialogs + host OS path export/import.
+    sl_save_store store{0};
+    REQUIRE_EQ(sl_save_store_open(nullptr, &store), SL_OK);
+    const char payload[] = "dedicated-pc-save-payload";
+    sl_save_section sec{"data", 1, payload, sizeof payload};
+    sl_save_write_desc wdesc{};
+    wdesc.name = "pc_main";
+    wdesc.sections = &sec;
+    wdesc.section_count = 1;
+    REQUIRE_EQ(sl_save_write(store, &wdesc), SL_OK);
+    REQUIRE_EQ(sl_ui_set_save_store(store), SL_OK);
+
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+
+    const std::filesystem::path host_export = temp.path() / "exported_backup";
+    hook.next_status = SL_FILE_DIALOG_OK;
+    hook.next_path = host_export.string();
+
+    library.click("sv-r0");
+    REQUIRE(Library::has("sv-export-browse"));
+    library.click("sv-export-browse");
+    library.frame(1); // dispatches dialog callback on main thread
+    CHECK_EQ(hook.calls, 1);
+    CHECK_EQ(hook.last_kind, SL_FILE_DIALOG_SAVE_FILE);
+    CHECK_EQ(hook.last_filter_count, 2u);
+    CHECK_EQ(Library::text("sv-export-in"), host_export.string() + ".slsave");
+
+    library.click("sv-export-btn");
+    REQUIRE(Library::has("sv-confirm"));
+    library.click("sv-yes");
+    CHECK(std::filesystem::exists(host_export.string() + ".slsave"));
+
+    // Import that host OS .slsave file via Browse; auto-fills a non-colliding Save name.
+    hook.next_path = host_export.string() + ".slsave";
+    library.click("sv-import-browse");
+    library.frame(1);
+    CHECK_EQ(hook.calls, 2);
+    CHECK_EQ(hook.last_kind, SL_FILE_DIALOG_OPEN_FILE);
+    CHECK_EQ(Library::text("sv-import-path-in"), host_export.string() + ".slsave");
+    CHECK_EQ(Library::text("sv-import-name-in"), "exported_backup");
+
+    library.click("sv-import-btn");
+    REQUIRE(Library::has("sv-confirm"));
+    library.click("sv-yes");
+    CHECK(Library::text("sv-status").find("Imported") != std::string::npos);
+
+    // 2. Texture Packs: native folder picker loads an external Dolphin texture pack folder.
+    const std::filesystem::path pack_dir = temp.path() / "MyHDPack";
+    std::filesystem::create_directories(pack_dir);
+    {
+        std::FILE* f = std::fopen((pack_dir / "tex1_32x32_0123456789abcdef_6.png").string().c_str(), "wb");
+        REQUIRE(f != nullptr);
+        std::fclose(f);
+    }
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Texture Packs")), SL_OK);
+    library.frame(2);
+    REQUIRE(Library::has("tp-browse-btn"));
+    CHECK(Library::text("tp-path-hint").find("tex1_*.png") != std::string::npos);
+    hook.next_path = pack_dir.string();
+    library.click("tp-browse-btn");
+    library.frame(1);
+    CHECK_EQ(hook.last_kind, SL_FILE_DIALOG_OPEN_FOLDER);
+    sl_texture_pack_info packs[8]{};
+    const uint32_t pack_count = sl_texture_pack_list(packs, 8);
+    REQUIRE(pack_count >= 1u);
+    CHECK_EQ(std::string(packs[0].name), "MyHDPack");
+
+    // 3. Mods: native folder picker loads an external mod folder.
+    const std::filesystem::path mod_dir = temp.path() / "MyCoolMod";
+    std::filesystem::create_directories(mod_dir / "files");
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Mods")), SL_OK);
+    library.frame(2);
+    REQUIRE(Library::has("md-browse-btn"));
+    CHECK(Library::text("md-path-hint").find("mod.toml") != std::string::npos);
+    hook.next_path = mod_dir.string();
+    library.click("md-browse-btn");
+    library.frame(1);
+    CHECK_EQ(hook.last_kind, SL_FILE_DIALOG_OPEN_FOLDER);
+    sl_mod_info mods[8]{};
+    const uint32_t mod_count = sl_mods_list(mods, 8);
+    REQUIRE(mod_count >= 1u);
+    CHECK_EQ(std::string(mods[0].id), "MyCoolMod");
+
+    // 4. Drag-and-drop: asks the player what to do without silently altering packs, mods, or saves.
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame(1);
+    const std::filesystem::path drop_tex = temp.path() / "DroppedTexPack";
+    std::filesystem::create_directories(drop_tex);
+    {
+        std::FILE* f = std::fopen((drop_tex / "tex1_16x16_abcdef0123456789_6.dds").string().c_str(), "wb");
+        REQUIRE(f != nullptr);
+        std::fclose(f);
+    }
+    sl_ui_event drop{};
+    drop.type = SL_UI_EVENT_DROP_FILE;
+    const std::string drop_tex_str = drop_tex.string();
+    drop.text = drop_tex_str.c_str();
+    CHECK_EQ(sl_ui_handle_event(&drop), 1);
+    CHECK_EQ(sl_ui_is_visible(), 1);
+    library.frame(2);
+    REQUIRE(Library::has("drop-confirm"));
+    CHECK_EQ(Library::text("drop-opt-0"), "Add as Texture Pack");
+    CHECK_EQ(Library::text("drop-opt-1"), "Add as Mod");
+    // Cancel leaves the pack list unchanged.
+    const uint32_t packs_before = sl_texture_pack_list(packs, 8);
+    library.click("drop-cancel");
+    CHECK(!Library::has("drop-confirm"));
+    CHECK_EQ(sl_texture_pack_list(packs, 8), packs_before);
+
+    // Drop again and confirm "Add as Texture Pack".
+    CHECK_EQ(sl_ui_handle_event(&drop), 1);
+    library.frame(1);
+    library.click("drop-opt-0");
+    CHECK(!Library::has("drop-confirm"));
+    CHECK_EQ(sl_texture_pack_list(packs, 8), packs_before + 1u);
+
+    // Drop a .slsave file with the same stem as an existing PC save ("pc_main.slsave"): must ask and pick a fresh
+    // non-colliding name ("pc_main-2") so the existing PC save is never overwritten automatically.
+    const std::filesystem::path drop_save = temp.path() / "pc_main.slsave";
+    std::filesystem::copy_file(host_export.string() + ".slsave", drop_save);
+    const std::string drop_save_str = drop_save.string();
+    drop.text = drop_save_str.c_str();
+    CHECK_EQ(sl_ui_handle_event(&drop), 1);
+    library.frame(1);
+    REQUIRE(Library::has("drop-confirm"));
+    CHECK_EQ(Library::text("drop-opt-0"), "Open in Saves Importer");
+    library.click("drop-opt-0");
+    library.frame(1);
+    CHECK_EQ(Library::text("sv-import-path-in"), drop_save_str);
+    CHECK_EQ(Library::text("sv-import-name-in"), "pc_main-2");
+
+    // Cleanup.
+    sl_window_set_file_dialog_hook(nullptr, nullptr);
+    (void)sl_ui_set_save_store(sl_save_store{0});
+    sl_save_store_close(store);
+    sl_mods_shutdown();
+    sl_render_shutdown();
+    sl_fs_shutdown();
 }
 
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

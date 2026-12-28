@@ -381,6 +381,10 @@ bool clipboard_text(char* out, size_t cap) {
     return true;
 }
 
+bool file_dialog_available() { return false; }
+sl_result show_file_dialog(const FileDialogDesc&, FileDialogFn, void*) { return SL_ERROR_UNSUPPORTED; }
+bool poll_dropped_file(uint32_t*, char*, size_t) { return false; }
+
 uint32_t surface_swap_modes(uint32_t) { return swap_fifo | swap_immediate; }
 bool surface_set_swap(uint32_t, uint32_t) { return true; }
 bool surface_present(uint32_t) {
