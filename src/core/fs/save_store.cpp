@@ -1683,4 +1683,57 @@ sl_result SaveStore::export_save(const char* name, void* buffer, size_t capacity
     return SL_OK;
 }
 
+sl_result SaveStore::list_backups(const char* name, sl_save_backups_fn fn, void* user) {
+    if (!save::valid_save_name(name) || !fn)
+        return SL_ERROR_INVALID_ARGUMENT;
+    sl_save_backup_info items[SL_SAVE_MAX_BACKUPS]{};
+    uint32_t count = 0;
+    {
+        std::lock_guard lock(mutex_);
+        ByteBuffer bytes;
+        save::Decoded decoded;
+        for (uint32_t copy = 1; copy <= SL_SAVE_MAX_BACKUPS; ++copy) {
+            PathBuf file;
+            if (!save_file_name(name, copy, file))
+                return SL_ERROR_INVALID_ARGUMENT;
+            const sl_result read_res = storage_->read(file.c_str(), bytes);
+            if (read_res == SL_ERROR_NOT_FOUND)
+                continue;
+            sl_save_backup_info info{};
+            info.struct_size = sizeof info;
+            info.copy = copy;
+            if (read_res == SL_OK && save::decode(bytes.data(), bytes.size(), decoded) == SL_OK) {
+                info.valid = 1;
+                info.sequence = decoded.sequence;
+                info.saved_at_unix_ms = decoded.metadata.saved_at_unix_ms;
+                info.play_time_ms = decoded.metadata.play_time_ms;
+            }
+            items[count++] = info;
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (fn(user, &items[i]) != 0)
+            break;
+    }
+    return SL_OK;
+}
+
+sl_result SaveStore::restore_backup(const char* name, uint32_t copy) {
+    if (!save::valid_save_name(name) || copy == 0 || copy > SL_SAVE_MAX_BACKUPS)
+        return SL_ERROR_INVALID_ARGUMENT;
+    PathBuf file;
+    if (!save_file_name(name, copy, file))
+        return SL_ERROR_INVALID_ARGUMENT;
+    std::lock_guard lock(mutex_);
+    ByteBuffer bytes;
+    sl_result result = storage_->read(file.c_str(), bytes);
+    if (result != SL_OK)
+        return result;
+    save::Decoded decoded;
+    result = save::decode(bytes.data(), bytes.size(), decoded);
+    if (result != SL_OK)
+        return result;
+    return commit(name, bytes, false);
+}
+
 } // namespace sonar::fs

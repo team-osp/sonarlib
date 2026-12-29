@@ -83,6 +83,8 @@ class SaveStore {
     sl_result remove(const char* name);
     sl_result list(sl_save_list_fn fn, void* user);
     sl_result export_save(const char* name, void* buffer, size_t capacity, size_t* size);
+    sl_result list_backups(const char* name, sl_save_backups_fn fn, void* user);
+    sl_result restore_backup(const char* name, uint32_t copy);
 
     // For tests: the store's files, to damage them.
     SaveStorage& storage() { return *storage_; }

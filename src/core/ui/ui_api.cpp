@@ -293,6 +293,14 @@ sl_result sl_ui_set_save_store(sl_save_store store) {
     return SL_OK;
 }
 
+sl_result sl_ui_set_save_change_callback(sl_ui_save_change_fn fn, void* user) {
+    Use u;
+    if (!u)
+        return SL_ERROR_NOT_INITIALIZED;
+    u->set_save_change_callback(fn, user);
+    return SL_OK;
+}
+
 sl_result sl_ui_notify(const char* text, int warn) {
     Use u;
     if (!u)

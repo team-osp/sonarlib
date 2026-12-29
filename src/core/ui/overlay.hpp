@@ -93,6 +93,7 @@ class Overlay {
     sl_result add_drop_handler(const sl_ui_drop_handler_desc& desc, sl_ui_drop_handler* out);
     sl_result remove_drop_handler(sl_ui_drop_handler handler);
     void set_save_store(sl_save_store store) { saves_page_.set_store(store); }
+    void set_save_change_callback(sl_ui_save_change_fn fn, void* user) { saves_page_.set_change_callback(fn, user); }
 
     void set_renderer(Renderer* renderer) { render_.set_renderer(renderer); }
     Renderer* renderer() const { return render_.renderer(); }

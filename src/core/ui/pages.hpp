@@ -335,6 +335,10 @@ class ClassesPage {
 class SavesPage {
   public:
     void set_store(sl_save_store store);
+    void set_change_callback(sl_ui_save_change_fn fn, void* user) {
+        on_change_ = fn;
+        on_change_user_ = user;
+    }
     bool has_store() const { return store_.id != 0; }
     void set_window(sl_window window) { window_ = window; }
     // Pre-fills the Import section from a dropped or picked .slsave file with a non-colliding save name so existing
@@ -358,7 +362,7 @@ class SavesPage {
     void drop_pictures();
 
   private:
-    enum class Action : uint8_t { none, export_save, import_save, remove_save };
+    enum class Action : uint8_t { none, export_save, import_save, remove_save, restore_backup };
 
     struct Row {
         char name[SL_SAVE_NAME_MAX_LEN + 1];
@@ -368,6 +372,7 @@ class SavesPage {
         int64_t saved_at_unix_ms;
         uint32_t mod_count;
         uint32_t image_width, image_height;
+        uint32_t backup_count;
         sl_result load; // SL_OK, or why the save did not load
     };
 
@@ -375,8 +380,9 @@ class SavesPage {
     static void on_export_picked(void* user, sl_file_dialog_status status, const char* path);
     static void on_import_picked(void* user, sl_file_dialog_status status, const char* path);
     void refresh();
+    void refresh_selected_backups();
     void select(int row);
-    void ask(Action action);
+    void ask(Action action, uint32_t copy = 0);
     void perform();
     void suggest_import_name(const char* path, bool avoid_existing);
     sl_result export_save(const char* name, const char* path);
@@ -384,6 +390,8 @@ class SavesPage {
 
     sl_save_store store_{0};
     sl_window window_{0};
+    sl_ui_save_change_fn on_change_ = nullptr;
+    void* on_change_user_ = nullptr;
     Row rows_[max_saves];
     Vector<uint8_t> pictures_[max_saves]; // each row's image_rgba8, copied when the list is read
     uint32_t list_ = 0;                   // the list's number, in its pictures' sources
@@ -392,7 +400,10 @@ class SavesPage {
     uint32_t row_count_ = 0;
     bool truncated_ = false;
     int selected_ = -1;
+    sl_save_backup_info selected_backups_[SL_SAVE_MAX_BACKUPS]{};
+    uint32_t selected_backup_count_ = 0;
     Action pending_ = Action::none;
+    uint32_t action_copy_ = 0;
     char action_name_[SL_SAVE_NAME_MAX_LEN + 1] = {};
     char action_path_[SL_FS_PATH_SIZE] = {};
     char export_path_[SL_FS_PATH_SIZE] = {};

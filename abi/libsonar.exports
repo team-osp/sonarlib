@@ -444,6 +444,8 @@ sl_memcard_open
 sl_memcard_open_slot
 sl_memcard_probe
 sl_memcard_read
+sl_memcard_reload
+sl_memcard_reload_card
 sl_memcard_rename
 sl_memcard_result_string
 sl_memcard_set_entry
@@ -468,6 +470,7 @@ sl_memcard_store_remove_file
 sl_memcard_store_valid_name
 sl_memcard_trim_cache
 sl_memcard_ui_register
+sl_memcard_ui_set_reset_callback
 sl_memcard_ui_unregister
 sl_memcard_unmount
 sl_memcard_write
@@ -706,9 +709,11 @@ sl_save_find_section
 sl_save_get_metadata
 sl_save_import
 sl_save_list
+sl_save_list_backups
 sl_save_load
 sl_save_release
 sl_save_remove
+sl_save_restore_backup
 sl_save_section_at
 sl_save_section_count
 sl_save_store_close
@@ -804,6 +809,7 @@ sl_ui_select_page
 sl_ui_set_clipboard
 sl_ui_set_hud
 sl_ui_set_page_hidden
+sl_ui_set_save_change_callback
 sl_ui_set_save_store
 sl_ui_set_setting_rule
 sl_ui_set_stylesheet

@@ -23,7 +23,7 @@ sl_result sl_dolphin_sdk_init(const sl_dolphin_sdk_desc* desc) {
     if (started)
         return SL_ERROR_ALREADY_INITIALIZED;
     sl_dolphin_sdk_desc scratch;
-    if (desc && !(desc = SL_SIZED_READ(sl_dolphin_sdk_desc, desc, &scratch)))
+    if (desc && !(desc = SL_SIZED_READ_GROWN(sl_dolphin_sdk_desc, card_views, desc, &scratch)))
         return SL_ERROR_INVALID_ARGUMENT;
     sl_dolphin_sdk_desc d = desc ? *desc : default_desc;
     if (d.main_memory_size == 0)

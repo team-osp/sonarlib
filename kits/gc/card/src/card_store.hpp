@@ -7,6 +7,7 @@
 #include <sonar/log.h>
 #include <sonar/base/vector.hpp>
 #include <sonar/fmt/card/card.h>
+#include <sonar/kit/card/card.h>
 #include <sonar/save.h>
 
 #include <cstdint>
@@ -118,5 +119,12 @@ bool load_file(sl_save_store store, const char* card, uint32_t file_no, uint32_t
 std::unique_lock<std::mutex> memcard_lock();
 // Whether a slot of the kit holds `card` from `store`, inserted or put in by its setting. Called with the kit's lock.
 bool memcard_holds(sl_save_store store, const char* card);
+// Reloads any slot holding `card` from `store` while the kit's lock is held; sets `*raise` when the completion
+// interrupt should be raised after unlocking. Returns false on store I/O failure.
+bool memcard_reload_card_locked(sl_save_store store, const char* card, uint64_t now, bool* raise);
+// Raises the card kit's completion interrupt when `raise` is true, outside the kit's lock.
+void memcard_raise_irq(bool raise);
+// Removes `file_no` from `card`, reloading the slot safely when a slot currently holds `card`.
+sl_memcard_result remove_file_with_reload(sl_save_store store, const char* card, uint32_t file_no);
 
 } // namespace sonar::card

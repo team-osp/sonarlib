@@ -13,7 +13,9 @@
 #include <sonar/window.h>
 #endif
 
+#include <algorithm>
 #include <cctype>
+#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +27,7 @@ namespace {
 
 constexpr uint32_t max_cards = 32;
 constexpr uint32_t max_card_files = 64;
+constexpr uint32_t max_card_backups = 32;
 
 struct CardEntry {
     char name[64];
@@ -42,6 +45,15 @@ struct CardFile {
     uint32_t blocks;
 };
 
+struct CardBackup {
+    uint32_t file_no;
+    uint32_t copy;
+    int64_t saved_at_unix_ms;
+    uint64_t sequence;
+    char save_name[SL_SAVE_NAME_MAX_LEN + 1];
+    char label[96];
+};
+
 struct CardUiState {
     sl_save_store store{0};
     sl_ui_section section{0};
@@ -54,9 +66,14 @@ struct CardUiState {
     int selected_card = -1;
     CardFile files[max_card_files]{};
     uint32_t file_count = 0;
+    CardBackup backups[max_card_backups]{};
+    uint32_t backup_count = 0;
+    int pending_restore = -1;
+    bool reload_ready = false;
     char new_card_name[64] = {};
     char import_name[64] = {};
     char import_path[SL_FS_PATH_SIZE] = {};
+    char export_path[SL_FS_PATH_SIZE] = {};
     char pending_export_card[64] = {};
     uint32_t pending_export_file_no = 0;
     bool pending_export_is_gci = false;
@@ -64,6 +81,8 @@ struct CardUiState {
 
 CardUiState g_ui;
 uint32_t g_ui_generation = 0;
+sl_memcard_ui_reset_fn g_reset_fn = nullptr;
+void* g_reset_user = nullptr;
 
 template <size_t N>
 void copy_text(char (&to)[N], const char* from) {
@@ -208,25 +227,91 @@ bool get_slot_name(uint32_t slot, char (&out)[64]) {
     return slot < 2 && sl_memcard_get_card(slot, out, sizeof out) == SL_MEMCARD_READY && out[0] != '\0';
 }
 
-// Temporarily ejects a card while modifying it in the store, then re-inserts it into the same slot.
-struct TempEject {
-    int slot = -1;
-    char name[64] = {};
-    explicit TempEject(const char* card_name) {
-        slot = slot_of_card(card_name);
-        if (slot >= 0) {
-            std::snprintf(name, sizeof name, "%s", card_name);
-            sl_memcard_eject(static_cast<uint32_t>(slot));
-        }
+// Formats Unix milliseconds as "YYYY-MM-DD hh:mm" UTC (H. Hinnant's civil-from-days algorithm).
+void format_time(char* out, size_t capacity, int64_t unix_ms) {
+    if (unix_ms <= 0) {
+        std::snprintf(out, capacity, "-");
+        return;
     }
-    ~TempEject() {
-        if (slot >= 0 && name[0]) {
-            sl_memcard_card_desc desc{};
-            desc.name = name;
-            (void)sl_memcard_insert(static_cast<uint32_t>(slot), &desc);
-        }
+    const int64_t seconds = unix_ms / 1000;
+    const int64_t days = seconds / 86400;
+    const int64_t in_day = seconds % 86400;
+    const int64_t z = days + 719468;
+    const int64_t era = z / 146097;
+    const int64_t doe = z - era * 146097;
+    const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const int64_t mp = (5 * doy + 2) / 153;
+    const int64_t day = doy - (153 * mp + 2) / 5 + 1;
+    const int64_t month = mp < 10 ? mp + 3 : mp - 9;
+    const int64_t year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+    std::snprintf(out, capacity, "%04" PRId64 "-%02" PRId64 "-%02" PRId64 " %02" PRId64 ":%02" PRId64, year, month, day,
+                  in_day / 3600, in_day / 60 % 60);
+}
+
+// Extracts the owning card name from either "<card>" or "<card>-fNNN".
+bool card_name_from_save(const char* save_name, char (&out)[64]) {
+    out[0] = '\0';
+    if (!save_name || !save_name[0])
+        return false;
+    std::string_view sv(save_name);
+    if (sv.size() > 5) {
+        const std::string_view tail = sv.substr(sv.size() - 5);
+        if (tail[0] == '-' && tail[1] == 'f' && tail[2] >= '0' && tail[2] <= '9' && tail[3] >= '0' && tail[3] <= '9' &&
+            tail[4] >= '0' && tail[4] <= '9')
+            sv.remove_suffix(5);
     }
-};
+    if (sv.empty() || sv.size() >= sizeof out)
+        return false;
+    std::memcpy(out, sv.data(), sv.size());
+    out[sv.size()] = '\0';
+    return sl_memcard_store_valid_name(out) != 0;
+}
+
+void on_save_store_changed(void*, sl_save_store store, const char* save_name) {
+    char card[64];
+    if (card_name_from_save(save_name, card)) {
+        const bool was_inserted = slot_of_card(card) >= 0;
+        (void)sl_memcard_reload_card(store, card);
+        if (was_inserted)
+            g_ui.reload_ready = true;
+    }
+    sonar::card::bump_store_generation();
+}
+
+sl_result export_card_to_path(const char* card_name, const char* raw_path) {
+    char path[SL_FS_PATH_SIZE];
+    if (!g_ui.store.id || !card_name || !card_name[0] || !clean_path(raw_path, path))
+        return SL_ERROR_INVALID_ARGUMENT;
+    size_t sz = 0;
+    sl_memcard_result r = sl_memcard_store_export_image(g_ui.store, card_name, nullptr, 0, &sz);
+    if (r != SL_MEMCARD_READY && !(r == SL_MEMCARD_FATAL_ERROR && sz > 0))
+        return to_sl_result(r);
+    sonar::ByteBuffer raw;
+    if (!raw.resize(sz))
+        return SL_ERROR_OUT_OF_MEMORY;
+    r = sl_memcard_store_export_image(g_ui.store, card_name, raw.data(), raw.size(), &sz);
+    if (r != SL_MEMCARD_READY)
+        return to_sl_result(r);
+    return write_host_bytes(path, raw.data(), sz);
+}
+
+sl_result export_gci_to_path(const char* card_name, uint32_t file_no, const char* raw_path) {
+    char path[SL_FS_PATH_SIZE];
+    if (!g_ui.store.id || !card_name || !card_name[0] || !clean_path(raw_path, path))
+        return SL_ERROR_INVALID_ARGUMENT;
+    size_t sz = 0;
+    sl_memcard_result r = sl_memcard_store_get_gci(g_ui.store, card_name, file_no, nullptr, 0, &sz);
+    if (r != SL_MEMCARD_READY && !(r == SL_MEMCARD_FATAL_ERROR && sz > 0))
+        return to_sl_result(r);
+    sonar::ByteBuffer gci;
+    if (!gci.resize(sz))
+        return SL_ERROR_OUT_OF_MEMORY;
+    r = sl_memcard_store_get_gci(g_ui.store, card_name, file_no, gci.data(), gci.size(), &sz);
+    if (r != SL_MEMCARD_READY)
+        return to_sl_result(r);
+    return write_host_bytes(path, gci.data(), sz);
+}
 
 sl_result set_slot_card(uint32_t slot, const char* card_name) {
     if (slot >= 2)
@@ -271,7 +356,6 @@ sl_result import_file(const char* card_name, const char* path) {
         sl_card_dir_entry_encode(&dir, gci.data());
         std::memcpy(gci.data() + SL_CARD_GCI_HEADER_SIZE, bytes.data() + blocks_offset, body_size);
 
-        TempEject guard(card_name);
         sl_card_image_info existing{};
         if (sl_memcard_store_info(g_ui.store, card_name, &existing) == SL_MEMCARD_NO_CARD) {
             sl_card_format_desc fmt{};
@@ -281,14 +365,13 @@ sl_result import_file(const char* card_name, const char* path) {
             if (created != SL_MEMCARD_READY)
                 return to_sl_result(created);
         }
-        return to_sl_result(
-            sl_memcard_store_add_gci(g_ui.store, card_name, gci.data(), gci.size(), SL_MEMCARD_STORE_REPLACE, nullptr));
+        return to_sl_result(sl_memcard_store_add_gci(g_ui.store, card_name, gci.data(), gci.size(),
+                                                     SL_MEMCARD_STORE_REPLACE | SL_MEMCARD_STORE_RELOAD, nullptr));
     }
 
     // Otherwise import as a full memory card image (.raw / .gcp).
-    TempEject guard(card_name);
-    return to_sl_result(
-        sl_memcard_store_import_image(g_ui.store, card_name, bytes.data(), bytes.size(), SL_MEMCARD_STORE_REPLACE));
+    return to_sl_result(sl_memcard_store_import_image(g_ui.store, card_name, bytes.data(), bytes.size(),
+                                                      SL_MEMCARD_STORE_REPLACE | SL_MEMCARD_STORE_RELOAD));
 }
 
 void extract_title(const sl_card_dir_entry& entry, const uint8_t* gci, size_t gci_size, char* out, size_t cap) {
@@ -331,16 +414,55 @@ sl_result copy_file(const char* src_card, uint32_t file_no, const char* dst_card
     r = sl_memcard_store_get_gci(g_ui.store, src_card, file_no, gci.data(), gci.size(), &sz);
     if (r != SL_MEMCARD_READY)
         return to_sl_result(r);
-    TempEject guard(dst_card);
-    return to_sl_result(
-        sl_memcard_store_add_gci(g_ui.store, dst_card, gci.data(), sz, SL_MEMCARD_STORE_REPLACE, nullptr));
+    return to_sl_result(sl_memcard_store_add_gci(g_ui.store, dst_card, gci.data(), sz,
+                                                 SL_MEMCARD_STORE_REPLACE | SL_MEMCARD_STORE_RELOAD, nullptr));
 }
 
 sl_result remove_file(const char* card_name, uint32_t file_no) {
     if (!g_ui.store.id || !card_name)
         return SL_ERROR_INVALID_ARGUMENT;
-    TempEject guard(card_name);
-    return to_sl_result(sl_memcard_store_remove_file(g_ui.store, card_name, file_no));
+    return to_sl_result(sonar::card::remove_file_with_reload(g_ui.store, card_name, file_no));
+}
+
+void refresh_backups() {
+    g_ui.backup_count = 0;
+    g_ui.pending_restore = -1;
+    if (!g_ui.store.id || g_ui.selected_card < 0 || static_cast<uint32_t>(g_ui.selected_card) >= g_ui.card_count)
+        return;
+    const char* card_name = g_ui.cards[g_ui.selected_card].name;
+    for (uint32_t i = 0; i < g_ui.file_count && g_ui.backup_count < max_card_backups; ++i) {
+        const CardFile& f = g_ui.files[i];
+        char save_name[SL_SAVE_NAME_MAX_LEN + 1];
+        sonar::card::file_save_name(card_name, f.file_no, save_name);
+        struct Collect {
+            const CardFile* file;
+            const char* save_name;
+        } ctx{&f, save_name};
+        (void)sl_save_list_backups(
+            g_ui.store, save_name,
+            [](void* user, const sl_save_backup_info* info) -> int {
+                const auto* c = static_cast<const Collect*>(user);
+                if (!info || !info->valid || g_ui.backup_count >= max_card_backups)
+                    return g_ui.backup_count >= max_card_backups ? 1 : 0;
+                CardBackup bk{};
+                bk.file_no = c->file->file_no;
+                bk.copy = info->copy;
+                bk.saved_at_unix_ms = info->saved_at_unix_ms;
+                bk.sequence = info->sequence;
+                copy_text(bk.save_name, c->save_name);
+                copy_text(bk.label, c->file->title[0] ? c->file->title : c->file->file_name);
+                g_ui.backups[g_ui.backup_count++] = bk;
+                return 0;
+            },
+            &ctx);
+    }
+    std::sort(g_ui.backups, g_ui.backups + g_ui.backup_count, [](const CardBackup& a, const CardBackup& b) {
+        if (a.saved_at_unix_ms != b.saved_at_unix_ms)
+            return a.saved_at_unix_ms > b.saved_at_unix_ms;
+        if (a.copy != b.copy)
+            return a.copy < b.copy;
+        return a.file_no < b.file_no;
+    });
 }
 
 void refresh_files() {
@@ -377,6 +499,10 @@ void refresh_files() {
         },
         &ctx);
     g_ui.file_count = ctx.total;
+    if (g_ui.selected_card >= 0 && static_cast<uint32_t>(g_ui.selected_card) < g_ui.card_count)
+        std::snprintf(g_ui.export_path, sizeof g_ui.export_path, "user:saves/%s.raw",
+                      g_ui.cards[g_ui.selected_card].name);
+    refresh_backups();
 }
 
 void refresh_cards() {
@@ -463,6 +589,15 @@ void write_section(void*, sl_ui_writer* w, int opened) {
     if (has_b)
         sl_ui_write_inline_button(w, "mc-ej-1", "Eject", "1:", nullptr);
     sl_ui_write_markup(w, "</div>");
+    if (g_reset_fn) {
+        sl_ui_write_leaf(w, "div", "mc-reload-row", "row");
+        sl_ui_write_markup(w, "<div class=\"lbl\"><span class=\"name\">Game session</span><span class=\"note\">");
+        sl_ui_write_text(w, g_ui.reload_ready ? "Card updated — reload to Title without saving to load it"
+                                              : "Return to Title Screen without overwriting the card");
+        sl_ui_write_markup(w, "</span></div><div class=\"ctl\">");
+        sl_ui_write_inline_button(w, "mc-reset-btn", "Reload to Title", "", g_ui.reload_ready ? "primary" : nullptr);
+        sl_ui_write_markup(w, "</div>");
+    }
     sl_ui_write_section_close(w);
 
     // Memory cards list.
@@ -477,7 +612,7 @@ void write_section(void*, sl_ui_writer* w, int opened) {
         sl_ui_write_open(w, "div", "mc-list-box", "box");
         sl_ui_write_open(w, "table", "mc-table", "t");
         sl_ui_write_leaf(w, "tr", "mc-head", nullptr);
-        sl_ui_write_markup(w, "<th>Card</th><th class=\"n\">Files</th><th class=\"n\">Free</th><th>Insert</th>");
+        sl_ui_write_markup(w, "<th>Card</th><th class=\"n\">Files</th><th class=\"n\">Free</th><th>Actions</th>");
         char id[32], val[32], nums[96];
         for (uint32_t i = 0; i < g_ui.card_count; ++i) {
             const CardEntry& c = g_ui.cards[i];
@@ -501,6 +636,9 @@ void write_section(void*, sl_ui_writer* w, int opened) {
             std::snprintf(id, sizeof id, "mc-sb-%u", i);
             std::snprintf(val, sizeof val, "1:%u", i);
             sl_ui_write_inline_button(w, id, "Slot B", val, c.inserted_slot == 1 ? "active" : nullptr);
+            std::snprintf(id, sizeof id, "mc-expc-%u", i);
+            std::snprintf(val, sizeof val, "%u", i);
+            sl_ui_write_inline_button(w, id, "Export .raw", val, nullptr);
             sl_ui_write_markup(w, "</span></td>");
         }
         sl_ui_write_close(w);
@@ -508,7 +646,7 @@ void write_section(void*, sl_ui_writer* w, int opened) {
     }
     sl_ui_write_close(w);
 
-    // Files on selected card, with single-file copy to Slot A / Slot B.
+    // Files on selected card, with single-file copy to Slot A / Slot B and .gci / .raw export.
     if (g_ui.selected_card >= 0 && static_cast<uint32_t>(g_ui.selected_card) < g_ui.card_count) {
         const CardEntry& sel = g_ui.cards[g_ui.selected_card];
         sl_ui_write_open(w, "div", "mc-files", "section");
@@ -544,11 +682,9 @@ void write_section(void*, sl_ui_writer* w, int opened) {
                     std::snprintf(val, sizeof val, "%u:1", f.file_no);
                     sl_ui_write_inline_button(w, id, "Copy \xE2\x86\x92 B", val, nullptr);
                 }
-                if (sl_window_has_file_dialog()) {
-                    std::snprintf(id, sizeof id, "mc-expgci-%u", i);
-                    std::snprintf(val, sizeof val, "%u", f.file_no);
-                    sl_ui_write_inline_button(w, id, "Export .gci", val, nullptr);
-                }
+                std::snprintf(id, sizeof id, "mc-expgci-%u", i);
+                std::snprintf(val, sizeof val, "%u", f.file_no);
+                sl_ui_write_inline_button(w, id, "Export .gci", val, nullptr);
                 std::snprintf(id, sizeof id, "mc-del-%u", i);
                 std::snprintf(val, sizeof val, "%u", f.file_no);
                 sl_ui_write_inline_button(w, id, "Del", val, "danger");
@@ -557,10 +693,70 @@ void write_section(void*, sl_ui_writer* w, int opened) {
             sl_ui_write_close(w);
             sl_ui_write_close(w);
         }
-        if (sl_window_has_file_dialog()) {
-            sl_ui_write_open(w, "div", "mc-card-exp-btns", "btns");
-            sl_ui_write_stop(w, "div", "mc-exp-card-btn", "btn small", "");
-            sl_ui_write_text(w, "Export Card (.raw)\xE2\x80\xA6");
+        if (!sl_window_has_file_dialog()) {
+            sl_ui_write_open(w, "div", "mc-exp-rows", "rows");
+            sl_ui_write_field(w, "mc-exp-path", "Export path (.raw)", g_ui.export_path);
+            sl_ui_write_close(w);
+        }
+        sl_ui_write_open(w, "div", "mc-card-exp-btns", "btns");
+        sl_ui_write_stop(w, "div", "mc-exp-card-btn", "btn small", "");
+        sl_ui_write_text(w, sl_window_has_file_dialog() ? "Export GameCube Card (.raw)\xE2\x80\xA6"
+                                                        : "Export GameCube Card (.raw)");
+        sl_ui_write_close(w);
+        sl_ui_write_close(w);
+
+        // Recent automatic backups for the selected card, with one-click Restore & Reload.
+        sl_ui_write_open(w, "div", "mc-backups", "section");
+        sl_ui_write_leaf(w, "h2", nullptr, nullptr);
+        sl_ui_write_text(w, "Recent backups on ");
+        sl_ui_write_text(w, sel.name);
+        if (g_ui.pending_restore >= 0 && static_cast<uint32_t>(g_ui.pending_restore) < g_ui.backup_count) {
+            const CardBackup& bk = g_ui.backups[g_ui.pending_restore];
+            char ask[256];
+            std::snprintf(ask, sizeof ask,
+                          "Restore backup #%u of \"%s\" on \"%s\"? Your current save is kept as backup #1.",
+                          static_cast<unsigned>(bk.copy), bk.label, sel.name);
+            sl_ui_write_open(w, "div", "mc-rst-confirm", "confirm");
+            sl_ui_write_leaf(w, "p", "mc-rst-ask", nullptr);
+            sl_ui_write_text(w, ask);
+            sl_ui_write_open(w, "div", "mc-rst-btns", "btns");
+            sl_ui_write_stop(w, "div", "mc-rst-yes", "btn primary", "");
+            sl_ui_write_text(w, "Restore & Reload");
+            sl_ui_write_stop(w, "div", "mc-rst-no", "btn", "");
+            sl_ui_write_text(w, "Cancel");
+            sl_ui_write_close(w);
+            sl_ui_write_close(w);
+        }
+        if (g_ui.backup_count == 0) {
+            sl_ui_write_leaf(w, "div", "mc-bk-empty", "lines");
+            sl_ui_write_markup(w, "<div class=\"line\">No earlier backups yet. Automatic backups are kept each time "
+                                  "the game saves.</div>");
+        } else {
+            sl_ui_write_open(w, "div", "mc-bk-box", "box");
+            sl_ui_write_open(w, "table", "mc-bk-t", "t");
+            sl_ui_write_leaf(w, "tr", "mc-bk-h", nullptr);
+            sl_ui_write_markup(w, "<th>Save File</th><th>Backup</th><th>Saved</th><th>Action</th>");
+            char id[32], val[16], when[128], bknum[32];
+            for (uint32_t i = 0; i < g_ui.backup_count; ++i) {
+                const CardBackup& bk = g_ui.backups[i];
+                format_time(when, sizeof when, bk.saved_at_unix_ms);
+                std::snprintf(bknum, sizeof bknum, "#%u%s", static_cast<unsigned>(bk.copy),
+                              bk.copy == 1 ? " (previous)" : "");
+                std::snprintf(id, sizeof id, "mc-bk-r%u", i);
+                sl_ui_write_leaf(w, "tr", id, nullptr);
+                sl_ui_write_markup(w, "<td>");
+                sl_ui_write_text(w, bk.label);
+                sl_ui_write_markup(w, "</td><td>");
+                sl_ui_write_text(w, bknum);
+                sl_ui_write_markup(w, "</td><td class=\"dim\">");
+                sl_ui_write_text(w, when);
+                sl_ui_write_markup(w, "</td><td><span class=\"btns\">");
+                std::snprintf(id, sizeof id, "mc-rst-%u", i);
+                std::snprintf(val, sizeof val, "%u", i);
+                sl_ui_write_inline_button(w, id, "Restore & Reload", val, nullptr);
+                sl_ui_write_markup(w, "</span></td>");
+            }
+            sl_ui_write_close(w);
             sl_ui_write_close(w);
         }
         sl_ui_write_close(w);
@@ -785,10 +981,96 @@ void on_field(void*, const char* id, const char* text) {
         copy_text(g_ui.import_name, text);
     else if (std::strcmp(id, "mc-imp-path") == 0)
         copy_text(g_ui.import_path, text);
+    else if (std::strcmp(id, "mc-exp-path") == 0)
+        copy_text(g_ui.export_path, text);
+}
+
+void start_export_card(const char* card_name) {
+    if (!card_name || !card_name[0])
+        return;
+    char msg[160];
+    if (!sl_window_has_file_dialog()) {
+        char path[SL_FS_PATH_SIZE];
+        if (g_ui.export_path[0])
+            copy_text(path, g_ui.export_path);
+        else
+            std::snprintf(path, sizeof path, "user:saves/%s.raw", card_name);
+        const sl_result wr = export_card_to_path(card_name, path);
+        if (wr == SL_OK)
+            std::snprintf(msg, sizeof msg, "Exported %.48s to %.90s", card_name, path);
+        else
+            std::snprintf(msg, sizeof msg, "Export card failed: %s", sl_result_string(wr));
+        (void)sl_ui_notify(msg, wr != SL_OK);
+        return;
+    }
+    static constexpr sl_file_dialog_filter filters[] = {
+        {"GameCube Memory Card (*.raw)", "raw"},
+        {"All Files", "*"},
+    };
+    copy_text(g_ui.pending_export_card, card_name);
+    g_ui.pending_export_is_gci = false;
+    char def_loc[SL_FS_PATH_SIZE];
+    std::snprintf(def_loc, sizeof def_loc, "user:saves/%s.raw", g_ui.pending_export_card);
+    sl_file_dialog_desc desc{};
+    desc.kind = SL_FILE_DIALOG_SAVE_FILE;
+    desc.title = "Export GameCube Memory Card (.raw)";
+    desc.default_location = def_loc;
+    desc.accept_label = "Export";
+    desc.filters = filters;
+    desc.filter_count = 2;
+    const sl_result r = sl_window_open_file_dialog(sl_window{0}, &desc, on_export_dialog_done,
+                                                   reinterpret_cast<void*>(static_cast<uintptr_t>(g_ui_generation)));
+    if (r != SL_OK)
+        (void)sl_ui_notify(r == SL_ERROR_BUSY ? "Close the open file dialog first" : "Native file picker unavailable",
+                           1);
 }
 
 void on_act(void*, const char* id, const char* value) {
     char msg[160];
+    if (std::strcmp(id, "mc-reset-btn") == 0 && g_reset_fn) {
+        g_ui.reload_ready = false;
+        g_reset_fn(g_reset_user);
+        (void)sl_ui_hide();
+        (void)sl_ui_notify("Reloading to Title Screen without saving", 0);
+        return;
+    }
+    if (std::strncmp(id, "mc-expc-", 8) == 0 && value) {
+        const unsigned long idx = std::strtoul(value, nullptr, 10);
+        if (idx < g_ui.card_count)
+            start_export_card(g_ui.cards[idx].name);
+        return;
+    }
+    if (std::strcmp(id, "mc-rst-no") == 0) {
+        g_ui.pending_restore = -1;
+        return;
+    }
+    if (std::strcmp(id, "mc-rst-yes") == 0 && g_ui.pending_restore >= 0 &&
+        static_cast<uint32_t>(g_ui.pending_restore) < g_ui.backup_count && g_ui.selected_card >= 0 &&
+        static_cast<uint32_t>(g_ui.selected_card) < g_ui.card_count) {
+        const CardBackup bk = g_ui.backups[g_ui.pending_restore];
+        const char* card_name = g_ui.cards[g_ui.selected_card].name;
+        const sl_result r = sl_save_restore_backup(g_ui.store, bk.save_name, bk.copy);
+        if (r == SL_OK) {
+            (void)sl_memcard_reload_card(g_ui.store, card_name);
+            sonar::card::bump_store_generation();
+            if (slot_of_card(card_name) >= 0)
+                g_ui.reload_ready = true;
+            std::snprintf(msg, sizeof msg, "Restored backup #%u of %.48s & reloaded %.48s",
+                          static_cast<unsigned>(bk.copy), bk.label, card_name);
+        } else {
+            std::snprintf(msg, sizeof msg, "Restore failed: %s", sl_result_string(r));
+        }
+        g_ui.pending_restore = -1;
+        (void)sl_ui_notify(msg, r != SL_OK);
+        refresh_cards();
+        return;
+    }
+    if (std::strncmp(id, "mc-rst-", 7) == 0 && value) {
+        const unsigned long idx = std::strtoul(value, nullptr, 10);
+        if (idx < g_ui.backup_count)
+            g_ui.pending_restore = static_cast<int>(idx);
+        return;
+    }
     if (std::strncmp(id, "mc-c", 4) == 0 && id[4] >= '0' && id[4] <= '9') {
         const long idx = std::strtol(value ? value : "-1", nullptr, 10);
         if (idx >= 0 && static_cast<uint32_t>(idx) < g_ui.card_count) {
@@ -812,6 +1094,7 @@ void on_act(void*, const char* id, const char* value) {
         }
         const sl_result r = set_slot_card(slot, card);
         if (r == SL_OK) {
+            g_ui.reload_ready = true;
             if (card)
                 std::snprintf(msg, sizeof msg, "Slot %c: %s", slot == 0 ? 'A' : 'B', card);
             else
@@ -864,39 +1147,13 @@ void on_act(void*, const char* id, const char* value) {
     }
     if (std::strcmp(id, "mc-exp-card-btn") == 0 && g_ui.selected_card >= 0 &&
         static_cast<uint32_t>(g_ui.selected_card) < g_ui.card_count) {
-        static constexpr sl_file_dialog_filter filters[] = {
-            {"GameCube Memory Card (*.raw)", "raw"},
-            {"All Files", "*"},
-        };
-        copy_text(g_ui.pending_export_card, g_ui.cards[g_ui.selected_card].name);
-        g_ui.pending_export_is_gci = false;
-        char def_loc[SL_FS_PATH_SIZE];
-        std::snprintf(def_loc, sizeof def_loc, "user:saves/%s.raw", g_ui.pending_export_card);
-        sl_file_dialog_desc desc{};
-        desc.kind = SL_FILE_DIALOG_SAVE_FILE;
-        desc.title = "Export GameCube Memory Card (.raw)";
-        desc.default_location = def_loc;
-        desc.accept_label = "Export";
-        desc.filters = filters;
-        desc.filter_count = 2;
-        const sl_result r =
-            sl_window_open_file_dialog(sl_window{0}, &desc, on_export_dialog_done,
-                                       reinterpret_cast<void*>(static_cast<uintptr_t>(g_ui_generation)));
-        if (r != SL_OK)
-            (void)sl_ui_notify(
-                r == SL_ERROR_BUSY ? "Close the open file dialog first" : "Native file picker unavailable", 1);
+        start_export_card(g_ui.cards[g_ui.selected_card].name);
         return;
     }
     if (std::strncmp(id, "mc-expgci-", 10) == 0 && value && g_ui.selected_card >= 0 &&
         static_cast<uint32_t>(g_ui.selected_card) < g_ui.card_count) {
-        static constexpr sl_file_dialog_filter filters[] = {
-            {"GameCube Save File (*.gci)", "gci"},
-            {"All Files", "*"},
-        };
         const uint32_t file_no = static_cast<uint32_t>(std::strtoul(value, nullptr, 10));
-        copy_text(g_ui.pending_export_card, g_ui.cards[g_ui.selected_card].name);
-        g_ui.pending_export_file_no = file_no;
-        g_ui.pending_export_is_gci = true;
+        const char* card_name = g_ui.cards[g_ui.selected_card].name;
         const char* stem = "save";
         for (uint32_t i = 0; i < g_ui.file_count; ++i)
             if (g_ui.files[i].file_no == file_no && g_ui.files[i].file_name[0]) {
@@ -905,6 +1162,22 @@ void on_act(void*, const char* id, const char* value) {
             }
         char def_loc[SL_FS_PATH_SIZE];
         std::snprintf(def_loc, sizeof def_loc, "user:saves/%s.gci", stem);
+        if (!sl_window_has_file_dialog()) {
+            const sl_result wr = export_gci_to_path(card_name, file_no, def_loc);
+            if (wr == SL_OK)
+                std::snprintf(msg, sizeof msg, "Exported %.48s to %.90s", stem, def_loc);
+            else
+                std::snprintf(msg, sizeof msg, "Export .gci failed: %s", sl_result_string(wr));
+            (void)sl_ui_notify(msg, wr != SL_OK);
+            return;
+        }
+        static constexpr sl_file_dialog_filter filters[] = {
+            {"GameCube Save File (*.gci)", "gci"},
+            {"All Files", "*"},
+        };
+        copy_text(g_ui.pending_export_card, card_name);
+        g_ui.pending_export_file_no = file_no;
+        g_ui.pending_export_is_gci = true;
         sl_file_dialog_desc desc{};
         desc.kind = SL_FILE_DIALOG_SAVE_FILE;
         desc.title = "Export GameCube Save (.gci)";
@@ -929,10 +1202,13 @@ void on_act(void*, const char* id, const char* value) {
             return;
         }
         const sl_result r = import_file(target, g_ui.import_path);
-        if (r == SL_OK)
+        if (r == SL_OK) {
+            if (slot_of_card(target) >= 0)
+                g_ui.reload_ready = true;
             std::snprintf(msg, sizeof msg, "Imported into %s", target);
-        else
+        } else {
             std::snprintf(msg, sizeof msg, "Import failed: %s", sl_result_string(r));
+        }
         (void)sl_ui_notify(msg, r != SL_OK);
         refresh_cards();
         return;
@@ -973,6 +1249,16 @@ void on_act(void*, const char* id, const char* value) {
 
 extern "C" {
 
+void sl_memcard_ui_set_reset_callback(sl_memcard_ui_reset_fn fn, void* user) {
+#if defined(SONAR_WITH_UI)
+    g_reset_fn = fn;
+    g_reset_user = user;
+#else
+    (void)fn;
+    (void)user;
+#endif
+}
+
 sl_result sl_memcard_ui_register(sl_save_store store) {
 #if defined(SONAR_WITH_UI)
     if (!store.id)
@@ -1010,6 +1296,7 @@ sl_result sl_memcard_ui_register(sl_save_store store) {
     ddesc.inspect = on_drop_inspect;
     ddesc.invoke = on_drop_invoke;
     (void)sl_ui_add_drop_handler(&ddesc, &g_ui.drop_handler);
+    (void)sl_ui_set_save_change_callback(on_save_store_changed, nullptr);
     return SL_OK;
 #else
     (void)store;
@@ -1021,6 +1308,7 @@ void sl_memcard_ui_unregister(void) {
 #if defined(SONAR_WITH_UI)
     ++g_ui_generation;
     if (sl_ui_is_initialized()) {
+        (void)sl_ui_set_save_change_callback(nullptr, nullptr);
         if (g_ui.drop_handler.id)
             (void)sl_ui_remove_drop_handler(g_ui.drop_handler);
         if (g_ui.section.id)

@@ -4450,4 +4450,60 @@ TEST_CASE("native file dialogs work for saves, texture packs and mods") {
     sl_fs_shutdown();
 }
 
+TEST_CASE("SavesPage lists recent backups, restores them, and fires the save change callback") {
+    Library library;
+    sl_save_store_desc sdesc{};
+    sdesc.flags = SL_SAVE_STORE_MEMORY;
+    sdesc.backups = 4;
+    sl_save_store store{};
+    REQUIRE_EQ(sl_save_store_open(&sdesc, &store), SL_OK);
+
+    const auto write_val = [&](uint32_t val, int64_t ts) {
+        sl_save_metadata meta{};
+        meta.saved_at_unix_ms = ts;
+        const sl_save_section sec{"game", 1, &val, sizeof val};
+        sl_save_write_desc desc{};
+        desc.name = "hero";
+        desc.metadata = &meta;
+        desc.sections = &sec;
+        desc.section_count = 1;
+        REQUIRE_EQ(sl_save_write(store, &desc), SL_OK);
+    };
+    write_val(101, 1700000000000LL);
+    write_val(202, 1700000060000LL);
+
+    std::string changed_name;
+    REQUIRE_EQ(
+        sl_ui_set_save_change_callback(
+            [](void* user, sl_save_store, const char* name) { *static_cast<std::string*>(user) = name ? name : ""; },
+            &changed_name),
+        SL_OK);
+    REQUIRE_EQ(sl_ui_set_save_store(store), SL_OK);
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+
+    CHECK(Library::text("sv-r0").find("1 backup") != std::string::npos);
+    library.click("sv-r0");
+    REQUIRE(Library::has("sv-rst-1"));
+    library.click("sv-rst-1");
+    REQUIRE(Library::has("sv-confirm"));
+    CHECK(Library::text("sv-ask").find("Restore backup #1") != std::string::npos);
+    library.click("sv-yes");
+    CHECK_EQ(changed_name, "hero");
+
+    sl_save save{};
+    REQUIRE_EQ(sl_save_load(store, "hero", &save, nullptr), SL_OK);
+    sl_save_section sec{};
+    REQUIRE_EQ(sl_save_find_section(save, "game", &sec), SL_OK);
+    uint32_t restored = 0;
+    std::memcpy(&restored, sec.data, sizeof restored);
+    CHECK_EQ(restored, 101u);
+    sl_save_release(save);
+
+    REQUIRE_EQ(sl_ui_set_save_change_callback(nullptr, nullptr), SL_OK);
+    REQUIRE_EQ(sl_ui_set_save_store(sl_save_store{0}), SL_OK);
+    sl_save_store_close(store);
+}
+
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

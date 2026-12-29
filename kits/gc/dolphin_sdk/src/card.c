@@ -206,6 +206,8 @@ void CARDInit(void) {
         own_store = store.id != 0;
     }
     desc.store = store;
+    desc.views = sl_dsdk_desc()->card_views;
+    desc.view_count = sl_dsdk_desc()->card_view_count;
     result = sl_memcard_init(&desc);
     if (result == SL_ERROR_ALREADY_INITIALIZED) {
         SL_INFO("card", "CARDInit: the port started the card kit; the glue uses it as it is");

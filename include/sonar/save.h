@@ -147,6 +147,19 @@ typedef struct sl_save_info {
     uint64_t sequence;
 } sl_save_info;
 
+/** Summary of one backup copy of a save, passed to sl_save_list_backups' callback. */
+typedef struct sl_save_backup_info {
+    uint32_t struct_size SL_SIZE_INIT(sl_save_backup_info); /**< in C: SL_SIZE(sl_save_backup_info) */
+    uint32_t copy;            /**< backup copy index: 1 is the newest backup, 2 older, up to SL_SAVE_MAX_BACKUPS */
+    uint32_t valid;           /**< nonzero when the backup's checksums hold and this build can read it */
+    uint64_t sequence;        /**< write sequence number of this backup, or 0 when not valid */
+    int64_t saved_at_unix_ms; /**< wall-clock save time from metadata, or 0 when not valid */
+    uint64_t play_time_ms;    /**< play time from metadata, or 0 when not valid */
+} sl_save_backup_info;
+
+/** Receives one backup copy's summary, valid only during the call; returns nonzero to stop the listing. */
+typedef int (*sl_save_backups_fn)(void* user, const sl_save_backup_info* info);
+
 /** Opens a store. NULL desc means every default: saves on the disk at "user:saves", two backups each. A store on
     the disk needs sl_fs_init and creates its directory; a memory store needs neither. Returns
     SL_ERROR_INVALID_ARGUMENT when out is NULL, flags hold other bits, backups is above SL_SAVE_MAX_BACKUPS,
@@ -201,6 +214,16 @@ SL_API sl_result sl_save_export(sl_save_store store, const char* name, void* buf
     bytes are not a whole, undamaged container; SL_ERROR_VERSION_MISMATCH for a container from a newer build;
     SL_ERROR_OUT_OF_MEMORY. Any thread. */
 SL_API sl_result sl_save_import(sl_save_store store, const char* name, const void* data, size_t size);
+
+/** Lists existing backup copies of `name` (copies 1 through SL_SAVE_MAX_BACKUPS) in ascending copy order, calling
+    `fn` for each copy present. SL_ERROR_INVALID_ARGUMENT when `fn` is NULL or `name` is invalid. Any thread. */
+SL_API sl_result sl_save_list_backups(sl_save_store store, const char* name, sl_save_backups_fn fn, void* user);
+/** Restores backup copy `copy` (1 through SL_SAVE_MAX_BACKUPS) of `name` as the active save, atomically rotating
+    the previous active save into backup 1 when backups are enabled so the restore is reversible.
+    SL_ERROR_INVALID_ARGUMENT for an invalid name or copy outside 1..SL_SAVE_MAX_BACKUPS, SL_ERROR_NOT_FOUND when
+    that backup does not exist, SL_ERROR_IO when it is damaged, SL_ERROR_VERSION_MISMATCH when it is from a newer
+    build. Any thread. */
+SL_API sl_result sl_save_restore_backup(sl_save_store store, const char* name, uint32_t copy);
 
 /** A loaded save's metadata. Strings and the image point into the save and live as long as it. port_id and build
     are never NULL; mods is NULL when mod_count is 0, and image_rgba8 when the save has no image.

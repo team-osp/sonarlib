@@ -19,6 +19,7 @@
 #ifndef SONAR_KIT_DOLPHIN_SDK_DOLPHIN_SDK_H
 #define SONAR_KIT_DOLPHIN_SDK_DOLPHIN_SDK_H
 
+#include <sonar/kit/card/card.h>
 #include <sonar/save.h>
 #include <sonar/sonar.h>
 
@@ -41,6 +42,11 @@ typedef struct sl_dolphin_sdk_desc {
         windows + lazy 16 KiB pages) on memory-constrained consoles; >0 forces tiered ARAM on any host; <0 forces flat
         host memory. */
     int32_t aram_tiered;
+    /** Optional memory card file views passed to sl_memcard_init by CARDInit so card files keep console big-endian
+        bytes in the save store and exports while the game reads and writes host layout. NULL when card_view_count is 0.
+     */
+    const sl_memcard_view* card_views;
+    uint32_t card_view_count; /**< entries in card_views */
 } sl_dolphin_sdk_desc;
 
 /** A DSP microcode a kit runs on the host for the middleware that drove it. The glue's DSP library hands it the tasks

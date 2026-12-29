@@ -1871,3 +1871,48 @@ TEST_CASE("sl_memcard_set_storage_codec round-trips encoded files and falls back
     REQUIRE_EQ(sl_memcard_open(0, "PLAIN_FILE", &opened), SL_MEMCARD_READY);
     CHECK_EQ(sl_memcard_close(&opened), SL_MEMCARD_READY);
 }
+
+TEST_CASE("sl_memcard_reload_card reloads restored backups and fires detach cleanly") {
+    Disk disk("card_reload_backup");
+    Boot boot(false);
+    REQUIRE(boot.attached);
+    sl_save_store_desc sdesc{};
+    sdesc.path = "test:saves";
+    sdesc.backups = 4;
+    REQUIRE_EQ(sl_save_store_open(&sdesc, &boot.store), SL_OK);
+    REQUIRE_EQ(boot.restart(), SL_OK);
+    sl_memcard_card_desc card{};
+    card.name = "card-a";
+    REQUIRE_EQ(sl_memcard_insert(0, &card), SL_OK);
+
+    int detached = 0;
+    const auto on_detach = [](void* u, uint32_t, sl_memcard_result r) {
+        if (r == SL_MEMCARD_NO_CARD)
+            ++(*static_cast<int*>(u));
+    };
+    REQUIRE_EQ(sl_memcard_mount(0, on_detach, &detached, nullptr, nullptr), SL_MEMCARD_READY);
+
+    boot.set_seconds(100);
+    sl_memcard_file f{};
+    REQUIRE_EQ(sl_memcard_create(0, "SAVEFILE", SL_CARD_BLOCK_SIZE, &f, nullptr, nullptr), SL_MEMCARD_READY);
+    std::vector<uint8_t> v1(SL_CARD_BLOCK_SIZE, 0x11u);
+    std::vector<uint8_t> v2(SL_CARD_BLOCK_SIZE, 0x22u);
+    REQUIRE_EQ(sl_memcard_write(&f, v1.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    // Advance virtual clock beyond the 5-second coalesce window so v2 rotates v1 into backup #1.
+    boot.set_seconds(200);
+    REQUIRE_EQ(sl_memcard_write(&f, v2.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+
+    // Restore backup #1 (v1) in the save store and reload the mounted card safely.
+    REQUIRE_EQ(sl_save_restore_backup(boot.store, "card-a-f000", 1), SL_OK);
+    REQUIRE_EQ(sl_memcard_reload_card(boot.store, "card-a"), SL_OK);
+    (void)sl_os_irq_dispatch();
+    CHECK_EQ(detached, 1);
+
+    // Re-mount and verify the game reads the restored v1 bytes, not the old cached v2 bytes.
+    REQUIRE_EQ(sl_memcard_mount(0, on_detach, &detached, nullptr, nullptr), SL_MEMCARD_READY);
+    sl_memcard_file reopened{};
+    REQUIRE_EQ(sl_memcard_open(0, "SAVEFILE", &reopened), SL_MEMCARD_READY);
+    std::vector<uint8_t> got(SL_CARD_BLOCK_SIZE, 0);
+    REQUIRE_EQ(sl_memcard_read(&reopened, got.data(), SL_CARD_BLOCK_SIZE, 0, nullptr, nullptr), SL_MEMCARD_READY);
+    CHECK(got == v1);
+}
