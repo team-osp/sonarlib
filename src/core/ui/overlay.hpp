@@ -193,6 +193,7 @@ class Overlay {
     Page* find(uint32_t id) const;
     PageSection* find_section(uint32_t id) const;
     bool has_page_sections(uint32_t page_id) const;
+    bool page_body_replaced(uint32_t page_id) const;
 
     // The pages.
     void refresh_settings();

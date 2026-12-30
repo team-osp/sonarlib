@@ -4506,4 +4506,41 @@ TEST_CASE("SavesPage lists recent backups, restores them, and fires the save cha
     sl_save_store_close(store);
 }
 
+TEST_CASE("SL_UI_SECTION_REPLACE hides built-in Saves page body while attached") {
+    Library library;
+    sl_save_store_desc sdesc{};
+    sdesc.flags = SL_SAVE_STORE_MEMORY;
+    sl_save_store store{};
+    REQUIRE_EQ(sl_save_store_open(&sdesc, &store), SL_OK);
+    REQUIRE_EQ(sl_ui_set_save_store(store), SL_OK);
+    const sl_ui_page saves = sl_ui_find_page("Saves");
+    REQUIRE_EQ(sl_ui_select_page(saves), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    CHECK(Library::has("sv-list"));
+
+    sl_ui_section_desc desc{};
+    desc.flags = SL_UI_SECTION_BEFORE | SL_UI_SECTION_REPLACE;
+    desc.write = [](void*, sl_ui_writer* w, int) {
+        sl_ui_write_section(w, "Custom saves");
+        sl_ui_write_leaf(w, "div", "custom-body", "row first");
+        sl_ui_write_text(w, "Owned by kit");
+        sl_ui_write_section_close(w);
+    };
+    sl_ui_section sec{};
+    REQUIRE_EQ(sl_ui_add_page_section(saves, &desc, &sec), SL_OK);
+    library.frame(2);
+    CHECK(!Library::has("sv-list"));
+    char sec_id[32];
+    std::snprintf(sec_id, sizeof sec_id, "sec%u-custom-body", sec.id);
+    CHECK(Library::has(sec_id));
+
+    REQUIRE_EQ(sl_ui_remove_page_section(sec), SL_OK);
+    library.frame(2);
+    CHECK(Library::has("sv-list"));
+
+    REQUIRE_EQ(sl_ui_set_save_store(sl_save_store{0}), SL_OK);
+    sl_save_store_close(store);
+}
+
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

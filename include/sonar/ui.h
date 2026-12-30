@@ -375,7 +375,8 @@ SL_API sl_result sl_ui_add_markup_page(const sl_ui_markup_page_desc* desc, sl_ui
 
 /** @name sl_ui_section_desc.flags */
 /** @{ */
-#define SL_UI_SECTION_BEFORE 0x1u /**< place before the page's own sections (default: after) */
+#define SL_UI_SECTION_BEFORE 0x1u  /**< place before the page's own sections (default: after) */
+#define SL_UI_SECTION_REPLACE 0x2u /**< hide the page's built-in body while this section is attached */
 /** @} */
 
 /** A markup section attached to an existing page, for sl_ui_add_page_section. */

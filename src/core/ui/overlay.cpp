@@ -2075,68 +2075,70 @@ bool Overlay::write_body(Page& page, bool opened) {
     if (has_sections)
         write_page_sections(page, true, opened);
     char id[sizeof Stop::id];
-    switch (page.kind) {
-    case Kind::layout: {
-        const LayoutPage& layout = layout_pages()[page.layout];
-        uint32_t at = layout_first(page.layout);
-        for (uint32_t s = 0; s < layout.section_count; ++s) {
-            const LayoutSection& section = layout.sections[s];
-            bool open = false;
-            for (uint32_t k = 0; k < section.key_count; ++k, ++at) {
-                const sl_setting setting = at < layout_settings_.size() ? layout_settings_[at] : sl_setting{0};
-                if (!shown(setting))
-                    continue;
-                if (!open) {
-                    std::snprintf(id, sizeof id, "l%u-%u", page.layout, s);
-                    open_section(body_, id, section.title);
+    if (!page_body_replaced(page.id)) {
+        switch (page.kind) {
+        case Kind::layout: {
+            const LayoutPage& layout = layout_pages()[page.layout];
+            uint32_t at = layout_first(page.layout);
+            for (uint32_t s = 0; s < layout.section_count; ++s) {
+                const LayoutSection& section = layout.sections[s];
+                bool open = false;
+                for (uint32_t k = 0; k < section.key_count; ++k, ++at) {
+                    const sl_setting setting = at < layout_settings_.size() ? layout_settings_[at] : sl_setting{0};
+                    if (!shown(setting))
+                        continue;
+                    if (!open) {
+                        std::snprintf(id, sizeof id, "l%u-%u", page.layout, s);
+                        open_section(body_, id, section.title);
+                    }
+                    std::snprintf(id, sizeof id, "s%u", setting.id);
+                    (void)write_setting(body_, setting, id, !open, snapshot_, rules_);
+                    open = true;
                 }
-                std::snprintf(id, sizeof id, "s%u", setting.id);
-                (void)write_setting(body_, setting, id, !open, snapshot_, rules_);
-                open = true;
+                if (open)
+                    close_section(body_);
+            }
+            break;
+        }
+        case Kind::other: {
+            bool open = false, first = true;
+            uint32_t section = 0;
+            for (const OtherSetting& other : other_) {
+                if (other.section[0] || !open) {
+                    if (open)
+                        close_section(body_);
+                    std::snprintf(id, sizeof id, "o%u", section++);
+                    open_section(body_, id, other.section);
+                    open = true;
+                    first = true;
+                }
+                std::snprintf(id, sizeof id, "s%u", other.setting.id);
+                if (write_setting(body_, other.setting, id, first, snapshot_, rules_))
+                    first = false;
             }
             if (open)
                 close_section(body_);
+            break;
         }
-        break;
-    }
-    case Kind::other: {
-        bool open = false, first = true;
-        uint32_t section = 0;
-        for (const OtherSetting& other : other_) {
-            if (other.section[0] || !open) {
-                if (open)
-                    close_section(body_);
-                std::snprintf(id, sizeof id, "o%u", section++);
-                open_section(body_, id, other.section);
-                open = true;
-                first = true;
-            }
-            std::snprintf(id, sizeof id, "s%u", other.setting.id);
-            if (write_setting(body_, other.setting, id, first, snapshot_, rules_))
-                first = false;
+        case Kind::players: players_page_.write(body_, snapshot_, rules_); break;
+        case Kind::items: write_items(page); break;
+        case Kind::markup: write_markup(page); break;
+        case Kind::saves:
+            saves_shown_ = true;
+            saves_page_.write(body_, opened, has_sections);
+            break;
+        case Kind::texture_packs: texture_packs_page_.write(body_, opened, snapshot_, rules_); break;
+        case Kind::mods: mods_page_.write(body_, opened); break;
+        case Kind::stats:
+            stats_page_.write(body_, *stats_, window_, has_snaps_ ? snap_counts_ : nullptr, system_.GetElapsedTime(),
+                              opened, sl_settings_get_bool(hud_) != 0);
+            break;
+        case Kind::classes:
+            classes_shown_ = true;
+            want_classes(true);
+            classes_page_.write(body_, *classes_);
+            break;
         }
-        if (open)
-            close_section(body_);
-        break;
-    }
-    case Kind::players: players_page_.write(body_, snapshot_, rules_); break;
-    case Kind::items: write_items(page); break;
-    case Kind::markup: write_markup(page); break;
-    case Kind::saves:
-        saves_shown_ = true;
-        saves_page_.write(body_, opened, has_sections);
-        break;
-    case Kind::texture_packs: texture_packs_page_.write(body_, opened, snapshot_, rules_); break;
-    case Kind::mods: mods_page_.write(body_, opened); break;
-    case Kind::stats:
-        stats_page_.write(body_, *stats_, window_, has_snaps_ ? snap_counts_ : nullptr, system_.GetElapsedTime(),
-                          opened, sl_settings_get_bool(hud_) != 0);
-        break;
-    case Kind::classes:
-        classes_shown_ = true;
-        want_classes(true);
-        classes_page_.write(body_, *classes_);
-        break;
     }
     if (has_sections)
         write_page_sections(page, false, opened);
@@ -2593,6 +2595,13 @@ bool Overlay::has_page_sections(uint32_t page_id) const {
     return false;
 }
 
+bool Overlay::page_body_replaced(uint32_t page_id) const {
+    for (uint32_t i = 0; i < section_count_; ++i)
+        if (sections_[i]->page_id == page_id && (sections_[i]->flags & SL_UI_SECTION_REPLACE) != 0)
+            return true;
+    return false;
+}
+
 sl_result Overlay::add_page(const sl_ui_page_desc& desc, sl_ui_page* out) {
     if (desc.item_count > SL_UI_MAX_PAGE_ITEMS || (desc.item_count && !desc.items))
         return SL_ERROR_INVALID_ARGUMENT;
@@ -2647,7 +2656,7 @@ sl_result Overlay::add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_pag
 }
 
 sl_result Overlay::add_page_section(sl_ui_page page_handle, const sl_ui_section_desc& desc, sl_ui_section* out) {
-    if (!desc.write || (desc.flags & ~SL_UI_SECTION_BEFORE) || !find(page_handle.id))
+    if (!desc.write || (desc.flags & ~(SL_UI_SECTION_BEFORE | SL_UI_SECTION_REPLACE)) || !find(page_handle.id))
         return SL_ERROR_INVALID_ARGUMENT;
     if (building_ || section_count_ == SL_UI_MAX_PAGE_SECTIONS)
         return SL_ERROR_BUSY;
@@ -3202,7 +3211,7 @@ void Overlay::handle_drop_file(const char* raw_path) {
                               "Detected both mod files and textures. Choose how to load this folder:");
             add_option(0, "builtin-mod", "Add as Mod", true);
             add_option(0, "builtin-texpack", "Add as Texture Pack", false);
-        } else {
+        } else if (drop.option_count == 0) {
             if (!drop.summary[0])
                 std::snprintf(drop.summary, sizeof drop.summary,
                               "Folder dropped. Choose whether to load it as a Texture Pack or a Mod:");

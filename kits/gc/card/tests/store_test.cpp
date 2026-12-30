@@ -944,6 +944,51 @@ TEST_CASE("memcard UI registration attaches the card manager section to the over
         REQUIRE_EQ(sl_memcard_store_info(s.store, "card_a-2", &imported_info), SL_MEMCARD_READY);
         CHECK_EQ(imported_info.file_count, 1u);
 
+        // Dropping a Dolphin GCI folder imports all valid .gci files into a new card while skipping .deleted files.
+        const std::filesystem::path gci_dir = s.tmp.path() / "Card A";
+        std::filesystem::create_directories(gci_dir);
+        auto make_game_gci = [](const char game[4], const char maker[2], const char* fname, uint8_t fill) {
+            std::vector<uint8_t> out = make_gci(fname, 1, fill);
+            std::memcpy(out.data(), game, 4);
+            std::memcpy(out.data() + 4, maker, 2);
+            return out;
+        };
+        const std::vector<uint8_t> sys_gci = make_game_gci("GPOE", "8P", "PSO_SYSTEM", 0x11);
+        const std::vector<uint8_t> chr_gci = make_game_gci("GPOE", "8P", "PSO_CHARACTER", 0x22);
+        const std::vector<uint8_t> other_gci = make_game_gci("GM4E", "01", "MKDD", 0x33);
+        auto write_bin = [](const std::filesystem::path& p, const std::vector<uint8_t>& data) {
+            std::FILE* fp = std::fopen(p.string().c_str(), "wb");
+            REQUIRE(fp != nullptr);
+            REQUIRE_EQ(std::fwrite(data.data(), 1, data.size(), fp), data.size());
+            std::fclose(fp);
+        };
+        write_bin(gci_dir / "8P-GPOE-PSO_SYSTEM.gci", sys_gci);
+        write_bin(gci_dir / "8P-GPOE-PSO_CHARACTER.gci", chr_gci);
+        write_bin(gci_dir / "01-GM4E-MKDD.gci", other_gci);
+        write_bin(gci_dir / "8P-G9AE-old.gci.deleted", other_gci);
+
+        const std::string gci_dir_str = gci_dir.string();
+        drop.text = gci_dir_str.c_str();
+        REQUIRE_EQ(sl_ui_handle_event(&drop), 1);
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+        REQUIRE_EQ(sl_ui_handle_event(&enter), 1);
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+        sl_card_image_info folder_info{};
+        REQUIRE_EQ(sl_memcard_store_info(s.store, "card_a-3", &folder_info), SL_MEMCARD_READY);
+        CHECK_EQ(folder_info.file_count, 3u);
+
+        // Dropping a single PSO_CHARACTER.gci automatically groups its sibling GPOE8P save(s) in the same folder
+        // into one new card (2 files: PSO_SYSTEM + PSO_CHARACTER), excluding unrelated GM4E saves.
+        const std::string chr_drop_str = (gci_dir / "8P-GPOE-PSO_CHARACTER.gci").string();
+        drop.text = chr_drop_str.c_str();
+        REQUIRE_EQ(sl_ui_handle_event(&drop), 1);
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+        REQUIRE_EQ(sl_ui_handle_event(&enter), 1);
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+        sl_card_image_info set_info{};
+        REQUIRE_EQ(sl_memcard_store_info(s.store, "gpoe_card_a", &set_info), SL_MEMCARD_READY);
+        CHECK_EQ(set_info.file_count, 2u);
+
         sl_memcard_ui_unregister();
         sl_ui_shutdown();
     }
