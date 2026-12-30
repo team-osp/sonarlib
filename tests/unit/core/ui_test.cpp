@@ -2271,6 +2271,7 @@ TEST_CASE("a hidden rule removes a setting's row everywhere, until the rule goes
     CHECK_EQ(rule("port.flag", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.video.pacing", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.ui.effects", SL_UI_SETTING_HIDDEN), SL_OK);
+    CHECK_EQ(rule("sonar.ui.opacity", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.ui.hud", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.ui.toasts", SL_UI_SETTING_HIDDEN), SL_OK);
     library.frame();
@@ -3157,8 +3158,8 @@ TEST_CASE("with the overlay's effects off its stream holds draws alone") {
     CHECK(sonar::ui_draw_data().command_count > 0);
     CHECK(renderer.baked.empty());
     CHECK(renderer.textures_known);
-    // The flat sheet's --sheet, 0.83 deep navy blue, where a port hasn't set it.
-    CHECK_EQ(property("sheet", "background-color"), "#071326d4");
+    // Default 80% opacity on sonarlib's deep navy sheet, with effects off or on.
+    CHECK_EQ(property("sheet", "background-color"), "#071326cc");
     // A page clicked opens flat too.
     library.click(nav(sl_ui_find_page("Display")));
     CHECK(draws_alone(sonar::ui_draw_data()));
@@ -3167,14 +3168,14 @@ TEST_CASE("with the overlay's effects off its stream holds draws alone") {
     set_effects(true);
     library.settle();
     CHECK(!sonar::ui_draw_data().reads_base);
-    CHECK_EQ(property("sheet", "background-color"), "#071326a8");
+    CHECK_EQ(property("sheet", "background-color"), "#071326cc");
     set_effects(false);
     library.settle();
     CHECK(draws_alone(sonar::ui_draw_data()));
-    // A port's --sheet stays over plain's.
+    // A port's --sheet keeps its RGB while honoring sonar.ui.opacity.
     REQUIRE_EQ(sl_ui_set_theme_token("sheet", "#203040e0"), SL_OK);
     library.settle();
-    CHECK_EQ(property("sheet", "background-color"), "#203040e0");
+    CHECK_EQ(property("sheet", "background-color"), "#203040cc");
 }
 
 TEST_CASE("the overlay's effects are a setting on the Display page, with its label and cost") {
@@ -4700,6 +4701,101 @@ TEST_CASE("texture pack archives extract via drag-and-drop and reject path trave
     sl_ui_shutdown();
     sl_render_shutdown();
     sl_fs_shutdown();
+    sl_shutdown();
+}
+
+TEST_CASE("the overlay opacity slider controls sheet transparency and persists across restarts") {
+    char saved[4096] = {};
+    {
+        Library library;
+        const sl_setting opacity = sl_settings_find("sonar.ui.opacity");
+        REQUIRE(opacity.id != 0);
+        sl_setting_info info{};
+        REQUIRE_EQ(sl_settings_get_info(opacity, &info), SL_OK);
+        CHECK_EQ(std::string(info.label), "Overlay opacity");
+        CHECK_EQ(info.type, SL_SETTING_INT);
+        CHECK_EQ(info.apply, SL_SETTING_APPLY_NOW);
+        CHECK_EQ(info.min_int, 25);
+        CHECK_EQ(info.max_int, 100);
+        CHECK_EQ(sl_settings_get_int(opacity), 80);
+        CHECK_EQ(std::string(sl_settings_get_unit(opacity)), "%");
+        CHECK_EQ(sl_settings_get_cost(opacity, 0), SL_SETTING_COST_FREE);
+        CHECK(sonar::ui::layout_has_key("sonar.ui.opacity"));
+
+        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Display")), SL_OK);
+        REQUIRE_EQ(sl_ui_show(), SL_OK);
+        library.settle();
+
+        const std::string row = Library::row(opacity);
+        REQUIRE(Library::has(row.c_str()));
+        CHECK(Library::text(row.c_str()).find("Overlay opacity") != std::string::npos);
+        CHECK(Library::text(row.c_str()).find("80%") != std::string::npos);
+        CHECK_EQ(property("sheet", "background-color"), "#071326cc");
+
+        // Click slider at right end: 100% full opaqueness (RmlUi omits "ff" for opaque colors).
+        const std::string track = "tr-" + row;
+        library.click(track, 1.0f);
+        library.frame();
+        CHECK_EQ(sl_settings_get_int(opacity), 100);
+        CHECK_EQ(property("sheet", "--sheet"), "#071326ff");
+        CHECK_EQ(property("sheet", "background-color"), "#071326");
+        CHECK_EQ(property("topbar", "background-color"), "#040d1c55");
+
+        // Click slider at left end: 25% quite transparent (not invisible).
+        library.click(track, 0.0f);
+        library.frame();
+        CHECK_EQ(sl_settings_get_int(opacity), 25);
+        CHECK_EQ(property("sheet", "--sheet"), "#07132640");
+        CHECK_EQ(property("sheet", "background-color"), "#07132640");
+        CHECK_EQ(property("topbar", "background-color"), "#040d1c15");
+
+        // Port theme sheet token keeps its RGB while following sonar.ui.opacity.
+        REQUIRE_EQ(sl_ui_set_theme_token("sheet", "#061224a4"), SL_OK);
+        library.frame();
+        CHECK_EQ(property("sheet", "background-color"), "#06122440");
+        REQUIRE_EQ(sl_settings_set_int(opacity, 100), SL_OK);
+        library.frame();
+        CHECK_EQ(property("sheet", "--sheet"), "#061224ff");
+        CHECK_EQ(property("sheet", "background-color"), "#061224");
+        REQUIRE_EQ(sl_ui_set_theme_token("sheet", nullptr), SL_OK);
+        library.frame();
+        CHECK_EQ(property("sheet", "--sheet"), "#071326ff");
+        CHECK_EQ(property("sheet", "background-color"), "#071326");
+
+        // Close and reopen overlay: keeps chosen opacity.
+        REQUIRE_EQ(sl_settings_set_int(opacity, 45), SL_OK);
+        library.frame();
+        REQUIRE_EQ(sl_ui_hide(), SL_OK);
+        library.frame();
+        REQUIRE_EQ(sl_ui_show(), SL_OK);
+        library.frame();
+        CHECK_EQ(sl_settings_get_int(opacity), 45);
+        CHECK_EQ(property("sheet", "background-color"), "#07132673");
+
+        // Save settings to TOML before shutting down.
+        size_t len = 0;
+        REQUIRE_EQ(sl_settings_save_text(saved, sizeof saved, &len), SL_OK);
+        CHECK(std::string(saved, len).find("opacity = 45") != std::string::npos);
+    }
+
+    // Fresh library session: load saved TOML before sl_ui_init and verify opacity persists.
+    sl_init_desc init{};
+    init.app_name = "test";
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_settings_error err{};
+    REQUIRE_EQ(sl_settings_load_text(saved, std::strlen(saved), &err), SL_OK);
+    REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
+    const sl_setting opacity = sl_settings_find("sonar.ui.opacity");
+    REQUIRE(opacity.id != 0);
+    CHECK_EQ(sl_settings_get_int(opacity), 45);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    sl_ui_frame_desc fr{};
+    fr.width = 1280;
+    fr.height = 720;
+    fr.delta_seconds = 1.0f / 60.0f;
+    REQUIRE_EQ(sl_ui_frame(&fr), SL_OK);
+    CHECK_EQ(property("sheet", "background-color"), "#07132673");
+    sl_ui_shutdown();
     sl_shutdown();
 }
 

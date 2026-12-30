@@ -88,10 +88,14 @@ constexpr uint32_t ctrl_bits = 0x11, shift_bits = 0x22, alt_bits = 0x44, super_b
 // The left stick presses a direction past this much travel and releases it below the other.
 constexpr float stick_press = 0.5f, stick_release = 0.25f;
 constexpr const char* effects_key = "sonar.ui.effects";
+constexpr const char* opacity_key = "sonar.ui.opacity";
 constexpr const char* hud_key = "sonar.ui.hud";
 constexpr const char* toasts_key = "sonar.ui.toasts";
 constexpr const char* pos_x_key = "sonar.ui.pos_x";
 constexpr const char* pos_y_key = "sonar.ui.pos_y";
+// Overlay opacity range: quite transparent (25%) up to fully solid (100%), defaulting to a readable 80%.
+constexpr int64_t opacity_min = 25, opacity_max = 100, opacity_default = 80;
+constexpr const char* default_sheet_rgb = "#071326";
 // A toast's time from its start to its end: its animation's (overlay.rcss).
 constexpr double toast_seconds = 2.1;
 
@@ -185,8 +189,19 @@ constexpr Token tokens[] = {
     {"radius-mark", true, 15, nullptr, 0.45f},
 };
 constexpr uint32_t token_count = sizeof tokens / sizeof tokens[0];
+constexpr uint32_t sheet_token_index = 3;
 
 bool hex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+
+// Formats a valid #rgb, #rrggbb or #rrggbbaa color with a new alpha byte (0..255).
+void color_with_alpha(const char* hex_color, uint8_t alpha, char (&out)[16]) {
+    if (std::strlen(hex_color) == 4) {
+        std::snprintf(out, sizeof out, "#%c%c%c%c%c%c%02x", hex_color[1], hex_color[1], hex_color[2], hex_color[2],
+                      hex_color[3], hex_color[3], static_cast<unsigned>(alpha));
+    } else {
+        std::snprintf(out, sizeof out, "#%.6s%02x", hex_color + 1, static_cast<unsigned>(alpha));
+    }
+}
 
 // #rgb, #rrggbb or #rrggbbaa.
 bool valid_color(const char* value) {
@@ -315,6 +330,23 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
         if (registered != SL_OK)
             return registered;
     }
+    opacity_ = sl_settings_find(opacity_key);
+    if (!opacity_.id) {
+        sl_setting_desc setting{};
+        setting.key = opacity_key;
+        setting.type = SL_SETTING_INT;
+        setting.apply = SL_SETTING_APPLY_NOW;
+        setting.label = "Overlay opacity";
+        setting.help = "Controls how opaque the overlay panel's background is, from translucent to solid.";
+        setting.default_int = opacity_default;
+        setting.min_int = opacity_min;
+        setting.max_int = opacity_max;
+        setting.unit = "%";
+        setting.gpu_cost = SL_SETTING_COST_FREE;
+        const sl_result registered = sl_settings_register(&setting, &opacity_);
+        if (registered != SL_OK)
+            return registered;
+    }
     hud_ = sl_settings_find(hud_key);
     if (!hud_.id) {
         sl_setting_desc setting{};
@@ -405,6 +437,7 @@ sl_result Overlay::init(const sl_ui_desc& desc) {
     if (!document_)
         return SL_ERROR_OUT_OF_MEMORY;
     document_->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+    apply_opacity();
 
     auto by_id = [&](const char* id) { return document_->GetElementById(id); };
     body_element_ = by_id("page-body");
@@ -1729,6 +1762,7 @@ sl_result Overlay::frame(const sl_ui_frame_desc& desc) {
             port_hud_shown_ = false;
             port_hud_element_->SetClass("hidden", true);
         }
+        sync_opacity();
         // Off, the sheet is drawn flat: its stream holds draws alone.
         if (set_plain() && sl_settings_get_bool(effects_))
             restarted_ = true; // the effects back: the sheet opens anew
@@ -2836,6 +2870,8 @@ void Overlay::apply_theme() {
     if (!document_)
         return;
     for (uint32_t i = 0; i < token_count; ++i) {
+        if (i == sheet_token_index)
+            continue;
         const Token& token = tokens[i];
         char property[32], value[32];
         std::snprintf(property, sizeof property, "--%s", token.name);
@@ -2859,6 +2895,38 @@ void Overlay::apply_theme() {
         else
             document_->RemoveProperty(property);
     }
+    apply_opacity();
+}
+
+void Overlay::apply_opacity() {
+    if (!document_)
+        return;
+    const int64_t pct =
+        opacity_.id ? std::clamp(sl_settings_get_int(opacity_), opacity_min, opacity_max) : opacity_default;
+    applied_opacity_ = pct;
+    const double factor = static_cast<double>(pct) / 100.0;
+    const auto sheet_alpha = static_cast<uint8_t>(std::lround(factor * 255.0));
+    const auto bar_alpha = static_cast<uint8_t>(std::lround(factor * 85.0));
+    const auto rail_alpha = static_cast<uint8_t>(std::lround(factor * 56.0));
+    const auto details_alpha = static_cast<uint8_t>(std::lround(factor * 40.0));
+    const char* base = !tokens_[sheet_token_index].empty() ? tokens_[sheet_token_index].c_str() : default_sheet_rgb;
+    char value[16];
+    color_with_alpha(base, sheet_alpha, value);
+    (void)document_->SetProperty("--sheet", value);
+    std::snprintf(value, sizeof value, "#040d1c%02x", static_cast<unsigned>(bar_alpha));
+    (void)document_->SetProperty("--sheet-bar", value);
+    std::snprintf(value, sizeof value, "#040d1c%02x", static_cast<unsigned>(rail_alpha));
+    (void)document_->SetProperty("--sheet-rail", value);
+    std::snprintf(value, sizeof value, "#040d1c%02x", static_cast<unsigned>(details_alpha));
+    (void)document_->SetProperty("--sheet-details", value);
+}
+
+void Overlay::sync_opacity() {
+    if (!opacity_.id)
+        return;
+    const int64_t pct = std::clamp(sl_settings_get_int(opacity_), opacity_min, opacity_max);
+    if (pct != applied_opacity_)
+        apply_opacity();
 }
 
 sl_result Overlay::set_stylesheet(const char* rcss) {

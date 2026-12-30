@@ -291,10 +291,11 @@ tools beside it without adding game-specific APIs to core UI.
 
 ### The overlay's own settings
 
-`sl_ui_init` registers three settings, which the Display page shows. Each takes effect at the next frame.
+`sl_ui_init` registers four settings, which the Display page shows.
 
 | Key | Default | Effect |
 |---|---|---|
-| `sonar.ui.effects` | on | blur, shadows, gradients and motion in the sheet; off draws it flat, which costs the GPU less |
+| `sonar.ui.opacity` | `80%` | how opaque the overlay panel's background is (`25%` to `100%`), taking effect immediately |
+| `sonar.ui.effects` | on | shadows, gradients, rounded clipping and motion in the sheet; off draws it flat, which costs the GPU less |
 | `sonar.ui.hud` | off | frame rates, frame and GPU times and the picture's size in a corner while the overlay is closed |
 | `sonar.ui.toasts` | on | a brief note at the bottom of the screen saying what a change did |
