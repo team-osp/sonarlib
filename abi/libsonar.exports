@@ -470,6 +470,7 @@ sl_memcard_store_remove_file
 sl_memcard_store_valid_name
 sl_memcard_trim_cache
 sl_memcard_ui_register
+sl_memcard_ui_set_gci_serial_callback
 sl_memcard_ui_set_reset_callback
 sl_memcard_ui_unregister
 sl_memcard_unmount

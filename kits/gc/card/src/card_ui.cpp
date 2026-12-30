@@ -6,6 +6,7 @@
 #include <sonar/kit/card/store.h>
 
 #include <sonar/base/byte_buffer.hpp>
+#include <sonar/endian.h>
 #include <sonar/fs.h>
 #include <sonar/settings.h>
 #if defined(SONAR_WITH_UI)
@@ -103,6 +104,8 @@ CardUiState g_ui;
 uint32_t g_ui_generation = 0;
 sl_memcard_ui_reset_fn g_reset_fn = nullptr;
 void* g_reset_user = nullptr;
+sl_memcard_ui_gci_serial_fn g_gci_serial_fn = nullptr;
+void* g_gci_serial_user = nullptr;
 
 template <size_t N>
 void copy_text(char (&to)[N], const char* from) {
@@ -454,6 +457,19 @@ sl_result import_gci_list_to_card(const char* card_name, const std::vector<Colle
     sl_card_format_desc fmt{};
     fmt.size_mbits = pick_card_mbits(items);
     sl_memcard_store_new_serial(card_name, 0, fmt.serial);
+    if (g_gci_serial_fn) {
+        for (const auto& item : items) {
+            uint64_t want = 0;
+            if (g_gci_serial_fn(g_gci_serial_user, &item.dir, item.gci.data(), item.gci.size(), &want) != 0) {
+                // CARDGetSerialNo XORs the four big-endian 64-bit words of fmt.serial[0..31]; adjust the final word
+                // so CARDGetSerialNo on the imported GCI-folder card matches the save's expected card serial exactly.
+                const uint64_t prefix =
+                    sl_load_be64(fmt.serial) ^ sl_load_be64(fmt.serial + 8) ^ sl_load_be64(fmt.serial + 16);
+                sl_store_be64(fmt.serial + 24, prefix ^ want);
+                break;
+            }
+        }
+    }
     std::vector<const void*> ptrs;
     std::vector<size_t> sizes;
     ptrs.reserve(items.size());
@@ -1601,6 +1617,16 @@ void sl_memcard_ui_set_reset_callback(sl_memcard_ui_reset_fn fn, void* user) {
 #if defined(SONAR_WITH_UI)
     g_reset_fn = fn;
     g_reset_user = user;
+#else
+    (void)fn;
+    (void)user;
+#endif
+}
+
+void sl_memcard_ui_set_gci_serial_callback(sl_memcard_ui_gci_serial_fn fn, void* user) {
+#if defined(SONAR_WITH_UI)
+    g_gci_serial_fn = fn;
+    g_gci_serial_user = user;
 #else
     (void)fn;
     (void)user;
