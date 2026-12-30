@@ -1763,6 +1763,8 @@ class Layout(unittest.TestCase):
                        "LayBits + 0x1: a bit-field", "LayLeaf + 0xc: in a macro", "LayLeaf + 0xc: in a template",
                        "LayOpaque + 0x4: an incomplete record"):
             self.assertRegex(report, r"src/main/lay\.cpp:\d+: " + re.escape(reason) + "\n")
+        self.assertRegex(report, r"raw offsets into a pointer of no type, [^\n]+: 1\n"
+                                 r"  src/main/lay\.cpp:\d+: void \* \+ 0x14\n")
         self.assertRegex(report, r"src/main/lay\.cpp:\d+: LayPair: 0x8: lay_other\n")
         self.assertRegex(report, r"src/main/lay\.cpp:\d+: LayPair: 0x18, 3 records: lay_other\n")
         self.assertRegex(report, r"include/game/lay\.h:\d+: LayBase: vptr 0x8: size 0xc\n")
