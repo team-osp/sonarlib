@@ -1303,6 +1303,19 @@ void wl_reg_global(void* data, NativeEgl::WlProxy* reg, uint32_t name, const cha
 
 void wl_reg_remove(void*, NativeEgl::WlProxy*, uint32_t) {}
 
+void set_wayland_opaque_region(NativeEgl& egl, NativeWindowSurface& s, int lw, int lh) {
+    if (!s.wl_comp || !s.wl_child)
+        return;
+    // wl_compositor::create_region = opcode 1; wl_region::add = opcode 1; wl_surface::set_opaque_region = opcode 4;
+    // wl_region::destroy = opcode 0. Marks the EGL subsurface strictly opaque to the Wayland compositor (matching
+    // Vulkan's VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) so translucent game fades never bleed the parent surface through.
+    if (NativeEgl::WlProxy* opaque = egl.wl_proxy_marshal_flags(s.wl_comp, 1, egl.wl_region_iface, 1, 0, nullptr)) {
+        (void)egl.wl_proxy_marshal_flags(opaque, 1, nullptr, 1, 0, 0, 0, lw, lh);
+        (void)egl.wl_proxy_marshal_flags(s.wl_child, 4, nullptr, 4, 0, opaque);
+        (void)egl.wl_proxy_marshal_flags(opaque, 0, nullptr, 1, 1);
+    }
+}
+
 bool create_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& out) {
     out = {};
     const char* driver = SDL_GetCurrentVideoDriver();
@@ -1349,6 +1362,7 @@ bool create_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& o
             (void)egl.wl_proxy_marshal_flags(out.wl_child, 5, nullptr, 4, 0, empty);
             (void)egl.wl_proxy_marshal_flags(empty, 0, nullptr, 1, 1);
         }
+        set_wayland_opaque_region(egl, out, lw, lh);
         // wl_subcompositor::get_subsurface = opcode 1
         out.wl_subsurface = egl.wl_proxy_marshal_flags(out.wl_subcomp, 1, egl.wl_subsurface_iface, 1, 0, nullptr,
                                                        out.wl_child, out.wl_parent);
@@ -1455,6 +1469,7 @@ void resize_native_surface(NativeEgl& egl, SDL_Window* w, NativeWindowSurface& s
             const int32_t scale = density > 1.5f ? static_cast<int32_t>(density + 0.5f) : 1;
             (void)egl.wl_proxy_marshal_flags(s.wl_child, 8, nullptr, 4, 0, scale);
         }
+        set_wayland_opaque_region(egl, s, lw, lh);
     } else if (s.kind == NativeWindowSurface::Kind::x11 && s.x_dpy && s.x_child) {
         egl.XResizeWindow(s.x_dpy, s.x_child, static_cast<unsigned int>(pw), static_cast<unsigned int>(ph));
         egl.XFlush(s.x_dpy);
@@ -4526,6 +4541,16 @@ class GlDevice final : public Device {
             ++timer_pending_;
         }
         if (cb->present_window) {
+            // Force swapchain alpha to 1.0 before presenting, matching Vulkan's VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR so
+            // translucent game fades into framebuffer 0 never expose the compositor or parent window behind OpenGL.
+            bind_fbo(st, GL_DRAW_FRAMEBUFFER, 0);
+            set_scissor_enabled(st, false);
+            gl_.colorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+            gl_.clearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            gl_.clear(GL_COLOR_BUFFER_BIT);
+            gl_.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            st.color_mask[0] = write_r | write_g | write_b | write_a;
+            st.color_mask_valid = 1u;
 #if defined(__linux__)
             if (Window* slot = find_window(cb->present_window); slot && slot->native.active())
                 swap_native_surface(native_egl_, cb->present_window, slot->native);
