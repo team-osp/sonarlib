@@ -2,6 +2,7 @@
 // The overlay: RmlUi's context and sheet, its pages, input, Undo and frames (ui/overlay.hpp).
 #include "ui/overlay.hpp"
 
+#include "fs/archive.hpp"
 #include "fs/file_system.hpp"
 #include "fs/host_io.hpp"
 #include "render/render.hpp"
@@ -3109,6 +3110,8 @@ sl_result Overlay::remove_drop_handler(sl_ui_drop_handler handle) {
 }
 
 void Overlay::flush_page_notices() {
+    texture_packs_page_.poll_archive();
+    mods_page_.poll_archive();
     bool warn = false;
     {
         char notice[SavesPage::notice_size];
@@ -3224,16 +3227,37 @@ void Overlay::handle_drop_file(const char* raw_path) {
                           "Sonarlib save container (.slsave). Existing saves will not be overwritten until you "
                           "confirm.");
         add_option(0, "builtin-slsave", "Open in Saves Importer", true);
+    } else if (fs::is_archive_path(sv)) {
+        fs::ArchiveHint hint;
+        fs::inspect_archive(drop.path, hint);
+        if (hint.inspected && hint.looks_mod && !hint.looks_texture_pack) {
+            if (!drop.summary[0])
+                std::snprintf(drop.summary, sizeof drop.summary,
+                              "Archive with mod files (mod.toml / files/). Extracts automatically into your mods "
+                              "folder without modifying the archive.");
+            add_option(0, "builtin-archive-mod", "Extract & Install as Mod", true);
+            add_option(0, "builtin-archive-texpack", "Extract & Install as Texture Pack", false);
+        } else if (hint.inspected && hint.looks_texture_pack && !hint.looks_mod) {
+            if (!drop.summary[0])
+                std::snprintf(drop.summary, sizeof drop.summary,
+                              "Archive with Dolphin textures (tex1_*.png / .dds). Extracts automatically into your "
+                              "textures folder without modifying the archive.");
+            add_option(0, "builtin-archive-texpack", "Extract & Install as Texture Pack", true);
+            add_option(0, "builtin-archive-mod", "Extract & Install as Mod", false);
+        } else {
+            if (!drop.summary[0])
+                std::snprintf(drop.summary, sizeof drop.summary,
+                              "Archive file (.7z / .zip / .tar). Extracts automatically into your textures or mods "
+                              "folder without modifying the archive:");
+            add_option(0, "builtin-archive-texpack", "Extract & Install as Texture Pack", true);
+            add_option(0, "builtin-archive-mod", "Extract & Install as Mod", false);
+        }
     }
 
     if (drop.option_count == 0) {
-        if (drop_ends_with_ci(sv, ".zip") || drop_ends_with_ci(sv, ".7z") || drop_ends_with_ci(sv, ".rar") ||
-            drop_ends_with_ci(sv, ".tar") || drop_ends_with_ci(sv, ".gz") || drop_ends_with_ci(sv, ".xz"))
-            toast("Extract archive files first, then drop the folder or save file inside.", true);
-        else
-            toast("Unsupported file. Drop a texture pack/mod folder or a save file (.slsave, .raw, .gcp, .gci, .gcs, "
-                  ".sav).",
-                  true);
+        toast("Unsupported file. Drop a texture pack/mod folder or archive (.7z, .zip, .tar), or a save file "
+              "(.slsave, .raw, .gcp, .gci, .gcs, .sav).",
+              true);
         return;
     }
 
@@ -3290,6 +3314,16 @@ void Overlay::drop_act(uint32_t index) {
             if (const sl_ui_page p = find_page("Mods"); p.id)
                 (void)select_page(p);
             (void)mods_page_.add_folder(path);
+            flush_page_notices();
+        } else if (std::strcmp(chosen.id, "builtin-archive-texpack") == 0) {
+            if (const sl_ui_page p = find_page("Texture Packs"); p.id)
+                (void)select_page(p);
+            (void)texture_packs_page_.add_archive(path);
+            flush_page_notices();
+        } else if (std::strcmp(chosen.id, "builtin-archive-mod") == 0) {
+            if (const sl_ui_page p = find_page("Mods"); p.id)
+                (void)select_page(p);
+            (void)mods_page_.add_archive(path);
             flush_page_notices();
         } else if (std::strcmp(chosen.id, "builtin-slsave") == 0) {
             if (const sl_ui_page p = find_page("Saves"); p.id)

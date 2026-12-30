@@ -4543,4 +4543,164 @@ TEST_CASE("SL_UI_SECTION_REPLACE hides built-in Saves page body while attached")
     sl_save_store_close(store);
 }
 
+namespace {
+
+uint32_t test_zip_crc32(const uint8_t* data, size_t size) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < size; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b)
+            crc = (crc & 1u) ? (0xEDB88320u ^ (crc >> 1)) : (crc >> 1);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+void write_stored_zip(const std::filesystem::path& zip_path, const char* member_name, const uint8_t* content,
+                      size_t content_size) {
+    auto push16 = [](std::vector<uint8_t>& v, uint16_t x) {
+        v.push_back(static_cast<uint8_t>(x & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 8) & 0xFFu));
+    };
+    auto push32 = [](std::vector<uint8_t>& v, uint32_t x) {
+        v.push_back(static_cast<uint8_t>(x & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 8) & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 16) & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 24) & 0xFFu));
+    };
+    const uint16_t name_len = static_cast<uint16_t>(std::strlen(member_name));
+    const uint32_t crc = test_zip_crc32(content, content_size);
+    const uint32_t sz = static_cast<uint32_t>(content_size);
+
+    std::vector<uint8_t> out;
+    // Local file header.
+    push32(out, 0x04034B50u);
+    push16(out, 20);
+    push16(out, 0);
+    push16(out, 0); // store (uncompressed)
+    push16(out, 0);
+    push16(out, 0);
+    push32(out, crc);
+    push32(out, sz);
+    push32(out, sz);
+    push16(out, name_len);
+    push16(out, 0);
+    out.insert(out.end(), member_name, member_name + name_len);
+    out.insert(out.end(), content, content + content_size);
+
+    const uint32_t cd_offset = static_cast<uint32_t>(out.size());
+    // Central directory header.
+    push32(out, 0x02014B50u);
+    push16(out, 20);
+    push16(out, 20);
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, 0);
+    push32(out, crc);
+    push32(out, sz);
+    push32(out, sz);
+    push16(out, name_len);
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, 0);
+    push32(out, 0);
+    push32(out, 0);
+    out.insert(out.end(), member_name, member_name + name_len);
+
+    const uint32_t cd_size = static_cast<uint32_t>(out.size()) - cd_offset;
+    // End of central directory record.
+    push32(out, 0x06054B50u);
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, 1);
+    push16(out, 1);
+    push32(out, cd_size);
+    push32(out, cd_offset);
+    push16(out, 0);
+
+    std::FILE* fp = std::fopen(zip_path.string().c_str(), "wb");
+    REQUIRE(fp != nullptr);
+    REQUIRE_EQ(std::fwrite(out.data(), 1, out.size(), fp), out.size());
+    std::fclose(fp);
+}
+
+} // namespace
+
+TEST_CASE("texture pack archives extract via drag-and-drop and reject path traversal") {
+    sonar::test::TempDir temp("ui-archive");
+    sl_fs_desc fdesc{};
+    fdesc.org_name = "sonarlib-test";
+    fdesc.app_name = "ui-archive";
+    const std::string root_str = temp.path().string();
+    fdesc.user_root = root_str.c_str();
+    REQUIRE_EQ(sl_init(nullptr), SL_OK);
+    REQUIRE_EQ(sl_fs_init(&fdesc), SL_OK);
+    sl_render_desc rdesc{};
+    REQUIRE_EQ(sl_render_init(&rdesc), SL_OK);
+    sl_ui_desc udesc{};
+    REQUIRE_EQ(sl_ui_init(&udesc), SL_OK);
+
+    const std::filesystem::path zip_path = temp.path() / "MyZipPack.zip";
+    const uint8_t fake_png[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    write_stored_zip(zip_path, "Wrapper/tex1_16x16_0123456789abcdef_6.png", fake_png, sizeof fake_png);
+
+    // Drop the .zip archive onto the window and accept the primary option ("Extract & Install as Texture Pack").
+    sl_ui_event drop{};
+    drop.type = SL_UI_EVENT_DROP_FILE;
+    const std::string zip_str = zip_path.string();
+    drop.text = zip_str.c_str();
+    CHECK_EQ(sl_ui_handle_event(&drop), 1);
+
+    sl_ui_frame_desc fr{};
+    fr.width = 1280;
+    fr.height = 720;
+    fr.delta_seconds = 1.0f / 60.0f;
+    REQUIRE_EQ(sl_ui_frame(&fr), SL_OK);
+    REQUIRE(Library::has("drop-confirm"));
+    REQUIRE(Library::has("drop-opt-0"));
+
+    sl_ui_event enter{};
+    enter.type = SL_UI_EVENT_KEY;
+    enter.code = SL_INPUT_KEY_RETURN;
+    enter.down = 1;
+    CHECK_EQ(sl_ui_handle_event(&enter), 1);
+
+    // Poll frames while the background extraction finishes.
+    bool loaded = false;
+    for (int i = 0; i < 200; ++i) {
+        REQUIRE_EQ(sl_ui_frame(&fr), SL_OK);
+        sl_texture_pack_info packs[8]{};
+        const uint32_t n = sl_texture_pack_list(packs, 8);
+        for (uint32_t p = 0; p < n; ++p)
+            if (std::strcmp(packs[p].name, "MyZipPack") == 0)
+                loaded = true;
+        if (loaded)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(loaded);
+    CHECK(std::filesystem::exists(temp.path() / "textures" / "MyZipPack" / "tex1_16x16_0123456789abcdef_6.png"));
+
+    // Verify path traversal archives (../escaped.txt) are rejected safely.
+    const std::filesystem::path bad_zip = temp.path() / "EvilPack.zip";
+    write_stored_zip(bad_zip, "../escaped.txt", fake_png, sizeof fake_png);
+    const std::string bad_str = bad_zip.string();
+    drop.text = bad_str.c_str();
+    CHECK_EQ(sl_ui_handle_event(&drop), 1);
+    REQUIRE_EQ(sl_ui_frame(&fr), SL_OK);
+    CHECK_EQ(sl_ui_handle_event(&enter), 1);
+    for (int i = 0; i < 40; ++i) {
+        REQUIRE_EQ(sl_ui_frame(&fr), SL_OK);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(!std::filesystem::exists(temp.path() / "textures" / "escaped.txt"));
+    CHECK(!std::filesystem::exists(temp.path() / "escaped.txt"));
+
+    sl_ui_shutdown();
+    sl_render_shutdown();
+    sl_fs_shutdown();
+    sl_shutdown();
+}
+
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

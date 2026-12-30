@@ -27,6 +27,7 @@
 #include "ui/classes.hpp"
 #include "ui/stats.hpp"
 
+#include <sonar/base/config.h>
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/dev/render.h>
@@ -37,6 +38,11 @@
 #include <sonar/save.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
+#if !defined(SL_PLATFORM_CONSOLE)
+#include <atomic>
+#include <mutex>
+#include <thread>
+#endif
 
 #include <cstdint>
 #include <string_view>
@@ -457,8 +463,34 @@ class PlayersPage {
     bool notice_warn_ = false;
 };
 
+// Background non-blocking archive extractor shared by TexturePacksPage and ModsPage so large .7z / .zip packs
+// never freeze the UI or render loop while extracting.
+struct ArchiveInstallJob {
+    ~ArchiveInstallJob();
+
+    bool active() const;
+    void label(char (&out)[96]) const;
+    sl_result start(const char* archive_path, const char* target_root_dir, bool target_is_user_dir);
+    bool take_finished(sl_result& out_result, char (&out_dest)[SL_FS_PATH_SIZE], char (&out_error)[160],
+                       char (&out_name)[96], bool& out_is_user_dir);
+
+  private:
+#if !defined(SL_PLATFORM_CONSOLE)
+    mutable std::mutex mutex_;
+    std::thread worker_;
+    std::atomic<bool> running_{false};
+    std::atomic<bool> finished_{false};
+    std::atomic<bool> cancel_{false};
+    sl_result result_ = SL_OK;
+    bool is_user_dir_ = false;
+    char label_[96] = {};
+    char dest_[SL_FS_PATH_SIZE] = {};
+    char error_[160] = {};
+#endif
+};
+
 // Dynamic multi-pack Texture Pack Manager: master toggle, stacked pack list with priority Up/Down and On/Off,
-// external folder loading and live reload.
+// external folder and archive (.zip/.7z) loading, and live reload.
 class TexturePacksPage {
   public:
     static constexpr size_t notice_size = 160;
@@ -470,9 +502,12 @@ class TexturePacksPage {
     void field(const char* name, const char* text);
     bool take_notice(char (&out)[notice_size], bool& warn);
     sl_result add_folder(const char* path);
+    sl_result add_archive(const char* path);
+    void poll_archive();
 
   private:
     static void on_folder_picked(void* user, sl_file_dialog_status status, const char* path);
+    static void on_archive_picked(void* user, sl_file_dialog_status status, const char* path);
     void refresh();
     void set_notice(const char* text, bool warn = false);
 
@@ -482,10 +517,11 @@ class TexturePacksPage {
     char add_path_[SL_FS_PATH_SIZE] = {};
     char notice_[notice_size] = {};
     bool notice_warn_ = false;
+    ArchiveInstallJob archive_job_;
 };
 
 // Foundational Mod Manager: lists mods under user:mods and external paths, enable/disable, load order priority,
-// add from path and rescan.
+// add from folder or archive (.zip/.7z), and rescan.
 class ModsPage {
   public:
     static constexpr size_t notice_size = 160;
@@ -497,9 +533,12 @@ class ModsPage {
     void field(const char* name, const char* text);
     bool take_notice(char (&out)[notice_size], bool& warn);
     sl_result add_folder(const char* path);
+    sl_result add_archive(const char* path);
+    void poll_archive();
 
   private:
     static void on_folder_picked(void* user, sl_file_dialog_status status, const char* path);
+    static void on_archive_picked(void* user, sl_file_dialog_status status, const char* path);
     void refresh(bool rescan);
     void set_notice(const char* text, bool warn = false);
 
@@ -509,6 +548,7 @@ class ModsPage {
     char add_path_[SL_FS_PATH_SIZE] = {};
     char notice_[notice_size] = {};
     bool notice_warn_ = false;
+    ArchiveInstallJob archive_job_;
 };
 
 } // namespace sonar::ui
