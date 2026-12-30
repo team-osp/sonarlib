@@ -150,9 +150,9 @@ typedef void (*sl_memcard_ui_reset_fn)(void* user);
 SL_API void sl_memcard_ui_set_reset_callback(sl_memcard_ui_reset_fn fn, void* user);
 
 /** Optional callback queried when the memory card UI imports standalone `.gci` files or a Dolphin GCI folder (which
-    carry no `.raw` card header). If a game ties saves to `CARDGetSerialNo` (for example PSO's `PSO_SYSTEM`), return
-    nonzero and write the expected 64-bit card serial to `*serial_no_out` so the imported card's 32-byte header serial
-    produces that exact `CARDGetSerialNo` value. Main thread. */
+    carry no `.raw` card header). If a game ties saves to `CARDGetSerialNo`, return nonzero and write the expected
+    64-bit card serial to `*serial_no_out` so the imported card's 32-byte header serial produces that exact
+    `CARDGetSerialNo` value. Main thread. */
 typedef int (*sl_memcard_ui_gci_serial_fn)(void* user, const sl_card_dir_entry* entry, const void* gci, size_t size,
                                            uint64_t* serial_no_out);
 

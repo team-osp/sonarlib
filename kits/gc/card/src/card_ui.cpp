@@ -772,8 +772,8 @@ void refresh_snapshots() {
         return a.file_no < b.file_no;
     });
 
-    // Group backups saved within snapshot_window_ms (at most one copy per file_no per snapshot) so paired files like
-    // PSO_SYSTEM + PSO_CHARACTER + PSO_GUILDCARD restore together in sync.
+    // Group backups saved within snapshot_window_ms (at most one copy per file_no per snapshot) so paired save files
+    // written together by a game restore together in sync.
     for (const RawBackup& bk : all) {
         int target = -1;
         for (uint32_t s = 0; s < g_ui.snapshot_count; ++s) {
@@ -1055,7 +1055,7 @@ void write_top_section(void*, sl_ui_writer* w, int opened) {
     sl_ui_write_close(w);
 }
 
-// Bottom section (after port-specific sections such as PSO Characters):
+// Bottom section (after any port-specific sections attached to Saves):
 // Grouped Recent Backups (snapshot restore) + Files on selected card (Export .gci / confirmed Delete).
 void write_bottom_section(void*, sl_ui_writer* w, int opened) {
     sync_state(opened);
