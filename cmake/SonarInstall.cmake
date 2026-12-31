@@ -146,6 +146,12 @@ if(SONAR_SFD_FFMPEG_FOUND AND NOT SONAR_BUILD_SHARED)
 else()
     set(SONAR_PACKAGE_FFMPEG OFF)
 endif()
+# libarchive, which core optionally links in a static build for archive extraction.
+if(SONAR_CORE_LIBARCHIVE_FOUND AND NOT SONAR_BUILD_SHARED)
+    set(SONAR_PACKAGE_LIBARCHIVE ON)
+else()
+    set(SONAR_PACKAGE_LIBARCHIVE OFF)
+endif()
 configure_package_config_file("${PROJECT_SOURCE_DIR}/cmake/sonarlibConfig.cmake.in"
     "${PROJECT_BINARY_DIR}/sonarlibConfig.cmake" INSTALL_DESTINATION "${SONAR_INSTALL_CMAKEDIR}")
 # The rule sl_init applies (sonar.h): before 1.0 only the same minor version is compatible, from 1.0 the same major.

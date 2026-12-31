@@ -70,6 +70,7 @@ bool is_ignored_metadata_name(std::string_view name) {
     return name == "__MACOSX" || name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini";
 }
 
+#if defined(SONAR_WITH_LIBARCHIVE)
 // Validates and normalizes an archive member path into a safe relative path (no absolute paths, no drive letters, no
 // ".." segments, no NUL bytes). Returns false if unsafe or empty.
 bool sanitize_member_path(std::string_view raw, std::filesystem::path& out) {
@@ -99,7 +100,6 @@ bool sanitize_member_path(std::string_view raw, std::filesystem::path& out) {
     return !out.empty();
 }
 
-#if defined(SONAR_WITH_LIBARCHIVE)
 void classify_entry_path(std::string_view raw, ArchiveHint& hint) {
     // Check each path component for mod.toml / files / game, and the basename for tex1_*.png/.dds.
     size_t pos = 0;
@@ -164,7 +164,7 @@ sl_result extract_with_libarchive(const char* archive_path, const std::filesyste
             continue;
         }
 
-        const mode_t ftype = archive_entry_filetype(entry);
+        const auto ftype = archive_entry_filetype(entry);
         const std::filesystem::path full = stage_dir / rel;
         if (ftype == AE_IFDIR) {
             std::filesystem::create_directories(full, ec);
@@ -257,7 +257,7 @@ int run_tool(const std::vector<std::string>& args) {
     std::vector<char> mutable_cmd(cmd.begin(), cmd.end());
     mutable_cmd.push_back('\0');
     STARTUPINFOA si{};
-    si.cb = sizeof si;
+    si.cb = static_cast<DWORD>(sizeof si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};

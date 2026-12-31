@@ -947,10 +947,10 @@ TEST_CASE("memcard UI registration attaches the card manager section to the over
         // Dropping a Dolphin GCI folder imports all valid .gci files into a new card while skipping .deleted files.
         const std::filesystem::path gci_dir = s.tmp.path() / "Card A";
         std::filesystem::create_directories(gci_dir);
-        auto make_game_gci = [](const char game[4], const char maker[2], const char* fname, uint8_t fill) {
+        auto make_game_gci = [](const char game_code[4], const char maker_code[2], const char* fname, uint8_t fill) {
             std::vector<uint8_t> out = make_gci(fname, 1, fill);
-            std::memcpy(out.data(), game, 4);
-            std::memcpy(out.data() + 4, maker, 2);
+            std::memcpy(out.data(), game_code, 4);
+            std::memcpy(out.data() + 4, maker_code, 2);
             return out;
         };
         const std::vector<uint8_t> sys_gci = make_game_gci("G001", "AA", "SYS_SAVE", 0x11);
