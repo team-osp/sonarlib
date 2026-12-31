@@ -579,7 +579,13 @@ class Worker:
     def override(self, path):
         """Whether a file of the port's is one of its overrides, whose text a pass may edit in a copy the tree
         holds (overlay.COPIES), or, in a check's parse of the tree, such a copy."""
-        return path in self.env["overrides"] or path.startswith(self.env["copies"])
+        norm = os.path.normcase(os.path.normpath(path))
+        return norm in self.env["overrides"] or norm.startswith(self.env["copies"])
+
+    def override_source(self, path):
+        """The decompilation file an override replaces, when path is one of the port's overrides or its copy under
+        overlay.COPIES; else None."""
+        return self.env["overrides"].get(os.path.normcase(os.path.normpath(path)))
 
     def relative(self, original):
         return os.path.relpath(original, self.env["relative_to"]).replace(os.sep, "/")
@@ -935,7 +941,8 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
     foreign = folders.foreign([entry.get("directory", "") for entry in entries], manifest.root)
     version = _digest(FRAMEWORK, own, sys.version, clang_version, json.dumps(walked, sort_keys=True),
                       "check" if check else "build",
-                      json.dumps(sorted((e["original"], e["file"]) for e in lock["headers"])), json.dumps(foreign))
+                      json.dumps(sorted((e["original"], e["file"]) for e in lock["headers"])),
+                      json.dumps(sorted((e["file"], e["source"]) for e in lock["overrides"])), json.dumps(foreign))
     copies = os.path.join(tree, overlay.COPIES)
     if check:
         base = overlay.Plan()
@@ -972,10 +979,14 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
         if cache.current(cache.read_set(reads), skip=main):
             valid.add(key)
 
-    overrides = {os.path.join(manifest.root, entry["file"]) for entry in lock["overrides"]}
+    overrides = {}
+    for entry in lock["overrides"]:
+        source = os.path.normpath(os.path.join(decomp.root, entry["source"]))
+        overrides[os.path.normcase(os.path.normpath(os.path.join(manifest.root, entry["file"])))] = source
+        overrides[os.path.normcase(os.path.normpath(os.path.join(copies, entry["file"])))] = source
     env = {"roots": roots, "maps": base.maps, "valid": valid, "version": version, "passes": list(passes),
            "configs": configs, "decomp": decomp.root, "relative_to": tree if check else decomp.root,
-           "checked": checked, "overrides": overrides, "copies": copies + os.sep}
+           "checked": checked, "overrides": overrides, "copies": os.path.normcase(os.path.normpath(copies)) + os.sep}
     count = jobs or min(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1,
                         8)
     report = Report(units=len(all_jobs))

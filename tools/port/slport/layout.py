@@ -100,7 +100,7 @@ from . import puns
 from .decomp import Error
 
 NAME = "layout"
-VERSION = 8
+VERSION = 9
 # compare()'s reason for a read at a count of bytes into an object whose member there the host places elsewhere.
 _MOVED = "at an offset the host's layout moves"
 # allocators: the port's own, beside C++'s and CodeWarrior's runtime ones: a size one is given in the console's bytes of
@@ -1915,7 +1915,13 @@ class Walk:
             return
         file, _, _ = self.at(cursor.extent.start)
         first, _, _ = self.at(canonical.extent.start)
-        if file is None or first is None or file == first or not file.endswith(_SOURCE_SUFFIXES):
+        if file is None or first is None:
+            return
+        # An override spliced into a header belongs to that header even though the override file itself ends in .cpp.
+        enclosing = self.ctx.override_source(file) or file
+        first_origin = self.ctx.origin_path(first) or first
+        if os.path.normcase(os.path.normpath(enclosing)) == os.path.normcase(os.path.normpath(first_origin)) \
+                or not enclosing.endswith(_SOURCE_SUFFIXES):
             return
         token = self.inline_token(cursor)
         if not token:

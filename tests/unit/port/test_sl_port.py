@@ -1802,6 +1802,37 @@ class Layout(unittest.TestCase):
         layout._keep_record(records, c)
         self.assertEqual(records["c:@S@Model@x.h:3"][2], "struct Model")
 
+    def test_header_override_keeps_inline(self):
+        # An override (.cpp) spliced into a header (.h) belongs to that header: layout must not strip its inline
+        # keyword as if the override were a source-file definition.
+        symbols = "inline_hdr__8LayKeyedFv = .text:0x80003B80; // type:function size:0x10 scope:weak\n"
+        ws = fixture_workspace(self, LAYOUT, LAYOUT_SPLITS, LAYOUT_TABLE, symbols)
+        lay_h = read(os.path.join(ws.origin, "include/game/lay.h")).decode()
+        lay_h = lay_h.replace(
+            "    virtual u32 get();\n};",
+            "    virtual u32 get();\n    u32 inline_hdr();\n};\n\n"
+            "inline u32 LayKeyed::inline_hdr()\n{\n    return value;\n}",
+        )
+        ws.commit("header inline", files={"include/game/lay.h": lay_h})
+        git(ws.decomp, "fetch", "-q", "origin")
+        git(ws.decomp, "checkout", "-q", "origin/main")
+        write(ws.path("override/lay_inline_hdr.cpp"),
+              "// sonar-override: fixture .text:0x80003B80 portability\n"
+              "inline u32 LayKeyed::inline_hdr()\n{\n    return *(u32 *)((u8 *)this + 0x4) + value;\n}\n")
+        ws.ok(self, "lock", "--repin")
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
+        commands, _ = compile_commands(ws, out)
+        ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        lay_h_out = read(os.path.join(out, "tree", "include/game/lay.h")).decode()
+        self.assertIn("lay_inline_hdr.cpp", lay_h_out)
+        override_copy = os.path.join(out, "tree", ".port", "override/lay_inline_hdr.cpp")
+        if os.path.exists(override_copy):
+            self.assertIn("inline u32 LayKeyed::inline_hdr()", read(override_copy).decode())
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        self.assertIn("LayKeyed::~LayKeyed\n", report)
+        self.assertNotIn("LayKeyed::inline_hdr\n", report)
+
     def test_unknown_key_refused(self):
         ws = fixture_workspace(self, LAYOUT, LAYOUT_SPLITS, LAYOUT_TABLE)
         ws.edit("port.toml", "allocators = ", "allocator = ")
@@ -3080,6 +3111,37 @@ class Puns(unittest.TestCase):
         result = ws.fails(self, "puns failed", *self.check(ws, out, commands, []))
         for name in ("pun_none", "PunFloat", "PunHostColor", "PunPixel", "PunRgba", "pun_copy4(void *"):
             self.assertNotIn(name, result.stdout)
+
+    def test_host_order_member_in_non_uniform_union(self):
+        # A host_order struct member inside a union that also has non-uniform byte/halfword members: accesses to its
+        # fields keep the struct's whole-record span, so they align with a word of the same size while still
+        # conflicting with non-host-order byte members.
+        ws = fixture_workspace(self, PUNS, PUNS_SPLITS, PUNS_TABLE, PUNS_SYMBOLS)
+        puns_h = read(os.path.join(ws.origin, "include/game/puns.h")).decode()
+        puns_h = puns_h.replace(
+            "#endif",
+            "typedef union PunMixed {\n    u32 word;\n    u8 bytes[4];\n    PunRgba rgba;\n} PunMixed;\n\n"
+            "typedef union PunMixedPun {\n    u32 word;\n    u8 bytes[4];\n    PunRgba rgba;\n} PunMixedPun;\n\n#endif",
+        )
+        puns_cpp = read(os.path.join(ws.origin, "src/main/puns.cpp")).decode() + (
+            "\nu32 pun_mixed_ok(u32 word, u8 alpha)\n{\n"
+            "    PunMixed m;\n    m.word = word;\n    m.rgba.a = alpha;\n    return m.word;\n}\n"
+            "\nu8 pun_mixed_bad(u8 alpha)\n{\n"
+            "    PunMixedPun m;\n    m.rgba.a = alpha;\n    return m.bytes[0];\n}\n"
+        )
+        ws.commit("mixed union", files={"include/game/puns.h": puns_h, "src/main/puns.cpp": puns_cpp})
+        git(ws.decomp, "fetch", "-q", "origin")
+        git(ws.decomp, "checkout", "-q", "origin/main")
+        ws.ok(self, "lock", "--repin")
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out)
+        commands, _ = compile_commands(ws, out)
+        result = ws.fails(self, "puns failed", *self.check(ws, out, commands, []))
+        self.assertNotIn("pun_mixed_ok", result.stdout)
+        self.assertNotIn("PunMixed.", result.stdout)
+        self.assertIn("union in pun_mixed_bad(u8)", result.stdout)
+        self.assertIn("PunMixedPun.rgba.a u8 against bytes", result.stdout)
+        self.assertIn("PunMixedPun.bytes[0] u8 against rgba", result.stdout)
 
     def test_parameters_followed(self):
         ws, out, commands = self.prepared()
