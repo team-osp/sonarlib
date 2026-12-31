@@ -96,7 +96,7 @@ constexpr uint32_t max_gl_storage_buffers = 8;
 
 constexpr uint32_t max_gl_compute_read_buffers = 4;
 constexpr uint32_t max_gl_compute_write_buffers = 4;
-constexpr uint32_t gl_fbo_cache_size = 32;
+constexpr uint32_t gl_fbo_cache_size = 128;
 constexpr uint32_t gl_timer_ring_size = 8;
 
 // ---- Dynamic GL 3.3 / GLES 3.0 procedure table ----------------------------------------------------------------------
@@ -2938,6 +2938,8 @@ class GlDevice final : public Device {
         GLuint fbo = 0;
         uint64_t used = 0;
         bool valid = false;
+        bool draw_buf_ready = false;
+        bool read_buf_ready = false;
     };
 
     struct GlCtxState {
@@ -3089,6 +3091,8 @@ class GlDevice final : public Device {
                 } else {
                     // Mark invalid; share_ctx_ will reuse the GLuint FBO handle on its next bind.
                     e.valid = false;
+                    e.draw_buf_ready = false;
+                    e.read_buf_ready = false;
                 }
             }
         }
@@ -3325,6 +3329,22 @@ class GlDevice final : public Device {
             if (e.valid && e.key == key) {
                 e.used = st.fbo_use_counter;
                 bind_fbo(st, GL_FRAMEBUFFER, e.fbo);
+                if (!e.draw_buf_ready) {
+                    if (pass.color_count > 0) {
+                        GLenum bufs[max_color_targets] = {};
+                        for (uint32_t i = 0; i < pass.color_count; ++i)
+                            bufs[i] = GL_COLOR_ATTACHMENT0 + i;
+                        gl_.drawBuffers(static_cast<GLsizei>(pass.color_count), bufs);
+                    } else {
+                        const GLenum none = GL_NONE;
+                        gl_.drawBuffers(1, &none);
+                    }
+                    e.draw_buf_ready = true;
+                }
+                if (pass.color_count > 0 && !e.read_buf_ready) {
+                    gl_.readBuffer(GL_COLOR_ATTACHMENT0);
+                    e.read_buf_ready = true;
+                }
                 return e.fbo;
             }
             if (!e.valid || (lru->valid && e.used < lru->used))
@@ -3343,9 +3363,11 @@ class GlDevice final : public Device {
         }
         if (pass.color_count > 0) {
             gl_.drawBuffers(static_cast<GLsizei>(pass.color_count), bufs);
+            gl_.readBuffer(GL_COLOR_ATTACHMENT0);
         } else {
             const GLenum none = GL_NONE;
             gl_.drawBuffers(1, &none);
+            gl_.readBuffer(GL_NONE);
         }
         if (pass.depth.texture) {
             const auto* d = reinterpret_cast<const GlTexture*>(pass.depth.texture);
@@ -3355,6 +3377,8 @@ class GlDevice final : public Device {
         lru->key = key;
         lru->used = st.fbo_use_counter;
         lru->valid = true;
+        lru->draw_buf_ready = true;
+        lru->read_buf_ready = pass.color_count > 0;
         return lru->fbo;
     }
 
@@ -3372,6 +3396,15 @@ class GlDevice final : public Device {
             if (e.valid && e.key == key) {
                 e.used = st.fbo_use_counter;
                 bind_fbo(st, target, e.fbo);
+                if ((target == GL_READ_FRAMEBUFFER || target == GL_FRAMEBUFFER) && !e.read_buf_ready) {
+                    gl_.readBuffer(GL_COLOR_ATTACHMENT0);
+                    e.read_buf_ready = true;
+                }
+                if ((target == GL_DRAW_FRAMEBUFFER || target == GL_FRAMEBUFFER) && !e.draw_buf_ready) {
+                    const GLenum db = GL_COLOR_ATTACHMENT0;
+                    gl_.drawBuffers(1, &db);
+                    e.draw_buf_ready = true;
+                }
                 return e.fbo;
             }
             if (!e.valid || (lru->valid && e.used < lru->used))
@@ -3382,11 +3415,16 @@ class GlDevice final : public Device {
         bind_fbo(st, target, lru->fbo);
         reset_fbo(target);
         attach_texture(target, GL_COLOR_ATTACHMENT0, tex, mip, layer);
-        if (target == GL_READ_FRAMEBUFFER) {
+        lru->draw_buf_ready = false;
+        lru->read_buf_ready = false;
+        if (target == GL_READ_FRAMEBUFFER || target == GL_FRAMEBUFFER) {
             gl_.readBuffer(GL_COLOR_ATTACHMENT0);
-        } else {
+            lru->read_buf_ready = true;
+        }
+        if (target == GL_DRAW_FRAMEBUFFER || target == GL_FRAMEBUFFER) {
             const GLenum db = GL_COLOR_ATTACHMENT0;
             gl_.drawBuffers(1, &db);
+            lru->draw_buf_ready = true;
         }
         lru->key = key;
         lru->used = st.fbo_use_counter;
@@ -3827,6 +3865,11 @@ class GlDevice final : public Device {
         reset_fbo(GL_READ_FRAMEBUFFER);
         reset_fbo(GL_DRAW_FRAMEBUFFER);
         set_scissor_enabled(st, false);
+        if (!es_ && (!st.srgb_known || st.srgb_enabled)) {
+            gl_.disable(GL_FRAMEBUFFER_SRGB);
+            st.srgb_enabled = false;
+            st.srgb_known = true;
+        }
         for (uint32_t z = 0; z < src.depth; ++z) {
             const uint32_t s_slice = stex->desc.type == TextureType::tex3d ? src.z + z : src.layer;
             const uint32_t d_slice = dtex->desc.type == TextureType::tex3d ? dst.z + z : dst.layer;
@@ -3855,6 +3898,15 @@ class GlDevice final : public Device {
                                            is_share);
 
         const bool to_default = dtex->swapchain;
+        const bool want_srgb = !to_default && to_gl_format(dtex->desc.format, es_).srgb;
+        if (!es_ && (!st.srgb_known || st.srgb_enabled != want_srgb)) {
+            if (want_srgb)
+                gl_.enable(GL_FRAMEBUFFER_SRGB);
+            else
+                gl_.disable(GL_FRAMEBUFFER_SRGB);
+            st.srgb_enabled = want_srgb;
+            st.srgb_known = true;
+        }
         if (to_default) {
             bind_fbo(st, GL_DRAW_FRAMEBUFFER, 0);
             if (desc.load == LoadOp::clear) {
@@ -4387,6 +4439,7 @@ class GlDevice final : public Device {
                 // Perform any MSAA color resolves requested by the render pass.
                 if (to_fbo) {
                     bool any_resolve = false;
+                    bool changed_read_buf = false;
                     for (uint32_t i = 0; i < cur_pass.color_count; ++i) {
                         const ColorAttachment& a = cur_pass.color[i];
                         if ((a.store == StoreOp::resolve || a.store == StoreOp::resolve_and_store) && a.resolve) {
@@ -4398,12 +4451,18 @@ class GlDevice final : public Device {
                             const auto* dst = reinterpret_cast<const GlTexture*>(a.resolve);
                             bind_fbo(st, GL_READ_FRAMEBUFFER, cur_draw_fbo);
                             gl_.readBuffer(GL_COLOR_ATTACHMENT0 + i);
+                            if (i != 0)
+                                changed_read_buf = true;
                             (void)bind_cached_single_color_fbo(st, GL_DRAW_FRAMEBUFFER, dst, 0, 0, ctx.is_share());
                             gl_.blitFramebuffer(0, 0, static_cast<GLint>(src->desc.width),
                                                 static_cast<GLint>(src->desc.height), 0, 0,
                                                 static_cast<GLint>(dst->desc.width),
                                                 static_cast<GLint>(dst->desc.height), GL_COLOR_BUFFER_BIT, GL_NEAREST);
                         }
+                    }
+                    if (changed_read_buf) {
+                        bind_fbo(st, GL_READ_FRAMEBUFFER, cur_draw_fbo);
+                        gl_.readBuffer(GL_COLOR_ATTACHMENT0);
                     }
                 }
                 cur_pipe = nullptr;
@@ -4551,6 +4610,7 @@ class GlDevice final : public Device {
             gl_.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             st.color_mask[0] = write_r | write_g | write_b | write_a;
             st.color_mask_valid = 1u;
+            st.last_pipe = nullptr;
 #if defined(__linux__)
             if (Window* slot = find_window(cb->present_window); slot && slot->native.active())
                 swap_native_surface(native_egl_, cb->present_window, slot->native);
