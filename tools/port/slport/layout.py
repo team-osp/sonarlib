@@ -100,7 +100,7 @@ from . import puns
 from .decomp import Error
 
 NAME = "layout"
-VERSION = 7
+VERSION = 8
 # compare()'s reason for a read at a count of bytes into an object whose member there the host places elsewhere.
 _MOVED = "at an offset the host's layout moves"
 # allocators: the port's own, beside C++'s and CodeWarrior's runtime ones: a size one is given in the console's bytes of
@@ -665,6 +665,24 @@ class Walk:
             return rt, operand.type, "int"
         return None
 
+    def ported(self, e):
+        """Whether e is in an override's text or the port's."""
+        file, offset, _ = self.at(e.extent.start)
+        found = self.ctx.origin(file, offset) if file is not None else None
+        return found is None or found[0] != "decomp"
+
+    def untyped_base(self, e):
+        """Whether e is a cast of a `void *` into a byte pointer, whose record no type says."""
+        e = self.inner(e)
+        if e.kind not in self.casts:
+            return False
+        operand = self.operand(e)
+        if operand is None:
+            return False
+        to, of = e.type.get_canonical(), operand.type.get_canonical()
+        return (to.kind == self.T.POINTER and to.get_pointee().get_canonical().kind in self.bytes and
+                of.kind == self.T.POINTER and of.get_pointee().get_canonical().kind == self.T.VOID)
+
     def binary(self, e):
         children = list(e.get_children())
         if len(children) != 2:
@@ -678,6 +696,12 @@ class Walk:
         for base_side, lit_side in ((0, 1), (1, 0)):
             found = self.raw_base(children[base_side])
             lit = self.literal(children[lit_side])
+            if found is None and lit is not None and self.untyped_base(children[base_side]):
+                where = self.site(e)
+                # The port's own text reads as its author writes it for the host.
+                if where is not None and not self.tmpl and not self.ported(e):
+                    self.facts.append(("UNTYPED", where[0], where[1], lit[0]))
+                return
             if found is None or lit is None:
                 continue
             rt, written, form = found
@@ -2707,6 +2731,7 @@ def _designator(path):
 
 class Result:
     SECTIONS = (("left", "raw offsets left as they are"),
+                ("untyped", "raw offsets into a pointer of no type, for a review to name the record of"),
                 ("sizes", "sizes in the console's bytes of whole records, left as they are"),
                 ("vptrs", "records with a vtable pointer, as the console lays them out"),
                 ("unaligned", "aggregates of static storage the alignment rule leaves as they are"),
@@ -2757,6 +2782,7 @@ class Result:
         self.counts = {}
         self.includes = {}  # {file holding an edit: the headers it and each unit that reads it include first}
         self.left = []  # (file, offset, reason)
+        self.untyped = []  # (file, offset, the offset's text)
         self.sizes = []  # (file, offset, record, size, call)
         self.vptrs = []  # (file, offset, record, vptr, size)
         self.unaligned = []  # (file, offset, variable, reason)
@@ -2790,6 +2816,7 @@ class Result:
 def solve(facts, conf):
     records = {}
     sites = {}
+    untyped = {}
     sizes = {}
     aligns = {}
     neighbors = {}
@@ -2801,6 +2828,8 @@ def solve(facts, conf):
             _keep_record(records, fact)
         elif fact[0] == "SITE":
             sites.setdefault((fact[1], fact[2], fact[3]), fact)
+        elif fact[0] == "UNTYPED":
+            untyped.setdefault((fact[1], fact[2]), fact[3])
         elif fact[0] == "SIZE":
             sizes.setdefault((fact[1], fact[2], fact[3]), fact)
         elif fact[0] == "ALIGN":
@@ -2819,6 +2848,7 @@ def solve(facts, conf):
     layouts = _Layouts(records, named)
     result = Result()
     counts = result.counts
+    result.untyped = [(file, offset, f"void * + {untyped[file, offset]:#x}") for file, offset in sorted(untyped)]
     edits = {}
     for where in sorted(sites, key=lambda w: (w[0], w[1], w[2] or 0)):
         _, file, offset, begin, end, key, spelling, form, value, scale, text, tmpl = sites[where]

@@ -69,6 +69,14 @@ extern "C" int lay_run(void)
     return ok;
 }
 
+/* An offset into a pointer of no type, whose reader alone knows the record: none is run. */
+void *lay_entry(int index);
+
+extern "C" void lay_untyped(u32 value)
+{
+    *(u32 *)((u8 *)lay_entry(1) + 0x14) = value;
+}
+
 /* The offsets no name says on the host: none is run. */
 struct LayOpaque;
 
