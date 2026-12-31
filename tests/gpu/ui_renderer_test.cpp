@@ -906,3 +906,51 @@ TEST_CASE("gpu: the overlay's renderer draws a kept stream again to the same pix
     f.renderer->texture_destroy(600);
     f.device->release(window_image);
 }
+
+TEST_CASE("gpu: OpenGL overlay routes masked streams through canvas and clips by stencil") {
+    gpu::DeviceDesc desc{};
+    desc.backend = gpu::Backend::gl;
+    gpu::Device* device = nullptr;
+    if (gpu::create_device(desc, &device) != SL_OK || !device)
+        return;
+    {
+        UiRenderer renderer(*device);
+        REQUIRE(renderer.init());
+        const uint32_t texel = white;
+        renderer.texture_update(whole(white_texture, 1, 1, &texel));
+        gpu::TextureDesc tdesc{};
+        tdesc.format = gpu::Format::rgba8_unorm;
+        tdesc.usage = gpu::texture_color_target;
+        tdesc.width = target_w;
+        tdesc.height = target_h;
+        gpu::Texture* target = device->create_texture(tdesc);
+        REQUIRE(target != nullptr);
+        static Rgba image[target_h][target_w];
+
+        // Unmasked draws on OpenGL need no offscreen canvas.
+        {
+            Stream plain;
+            plain.quad(0, 0, 8, 8, red, white_texture);
+            renderer.draw(plain.data());
+            CHECK(!present(*device, renderer, target, nullptr, image));
+            check_pixel(image, 4, 4, {255, 0, 0, 255});
+        }
+
+        // Masked draws on OpenGL request the offscreen canvas so stencil clipping runs in an FBO rather than
+        // default framebuffer 0, clipping overflowing quads cleanly to the mask bounds.
+        {
+            Stream masked;
+            masked.mask(ui::UiMaskOp::set, 4, 2, 20, 10);
+            masked.quad(4, 2, 20, 16, red, white_texture).masked = true;
+            renderer.draw(masked.data());
+            CHECK(present(*device, renderer, target, nullptr, image));
+            check_pixel(image, 24, 12, {255, 0, 0, 255}); // inside mask (pixels 8..40, 4..20)
+            check_pixel(image, 24, 24, {0, 0, 0, 255});   // below mask bounding box: clipped out
+            check_pixel(image, 4, 12, {0, 0, 0, 255});    // left of mask bounding box: clipped out
+        }
+
+        device->release(target);
+    }
+    CHECK_EQ(device->live_objects(), 0u);
+    device->destroy();
+}

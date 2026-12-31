@@ -1688,6 +1688,7 @@ class GlDevice final : public Device {
             for (Window& w : windows_)
                 if (w.window) {
                     SL_WARN(log_module, "gl destroy: a window is still claimed");
+                    release_window_staging_locked(w);
 #if defined(__linux__)
                     if (w.native.active()) {
                         (void)SDL_GL_MakeCurrent(dummy_, ctx_);
@@ -2180,6 +2181,7 @@ class GlDevice final : public Device {
             return;
         {
             const std::lock_guard<std::mutex> lock(gl_lock_);
+            release_window_staging_locked(*slot);
             if (current_win_ == w) {
                 if (owner_bound_)
                     (void)SDL_GL_MakeCurrent(dummy_, ctx_);
@@ -3293,10 +3295,55 @@ class GlDevice final : public Device {
     struct Window {
         SDL_Window* window = nullptr;
         GlTexture image{};
+        GlTexture staging{};
 #if defined(__linux__)
         NativeWindowSurface native{};
 #endif
     };
+
+    void release_window_staging_locked(Window& win) {
+        if (!win.staging.id)
+            return;
+        if (ensure_owner_current(dummy_)) {
+            invalidate_texture_state(main_state_, win.staging.id);
+            invalidate_texture_state(share_state_, win.staging.id);
+            invalidate_fbo_cache_for(win.staging.id, false);
+            gl_.deleteTextures(1, &win.staging.id);
+            if (!owner_bound_) {
+                SDL_GL_MakeCurrent(dummy_, nullptr);
+                current_win_ = nullptr;
+            }
+        }
+        win.staging = {};
+    }
+
+    bool ensure_window_staging(GlCtxState& st, Window& win, uint32_t w, uint32_t h) {
+        if (w == 0 || h == 0)
+            return false;
+        if (win.staging.id && win.staging.desc.width == w && win.staging.desc.height == h)
+            return true;
+        if (win.staging.id) {
+            invalidate_texture_state(main_state_, win.staging.id);
+            invalidate_texture_state(share_state_, win.staging.id);
+            invalidate_fbo_cache_for(win.staging.id, false);
+            gl_.deleteTextures(1, &win.staging.id);
+            win.staging = {};
+        }
+        gl_.genTextures(1, &win.staging.id);
+        if (!win.staging.id)
+            return false;
+        gl_.bindTexture(GL_TEXTURE_2D, win.staging.id);
+        gl_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+        gl_.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        gl_.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RGBA,
+                       GL_UNSIGNED_BYTE, nullptr);
+        gl_.bindTexture(GL_TEXTURE_2D, 0);
+        invalidate_active_tex_unit(st);
+        win.staging.target = GL_TEXTURE_2D;
+        win.staging.desc = {
+            TextureType::tex2d, Format::rgba8_unorm, texture_color_target | texture_sampler, w, h, 1, 1, 1, nullptr};
+        return true;
+    }
 
     Window* find_window(const SDL_Window* w) {
         for (Window& entry : windows_)
@@ -3990,6 +4037,7 @@ class GlDevice final : public Device {
         RenderPassDesc cur_pass{};
         GLuint cur_draw_fbo = 0;
         bool to_fbo = true;
+        Window* swapchain_staging_win = nullptr;
         uint32_t pass_w = 0, pass_h = 0;
         const GlPipeline* cur_pipe = nullptr;
         BufferBinding vbufs[max_vertex_buffers] = {};
@@ -4026,6 +4074,29 @@ class GlDevice final : public Device {
                     pass_h = d->desc.height;
                 }
                 set_scissor_enabled(st, false);
+                swapchain_staging_win = nullptr;
+                // OpenGL default framebuffer 0 cannot attach a user depth/stencil texture; stage swapchain passes
+                // that pair with depth/stencil through a matching offscreen FBO so stencil/depth work identically.
+                if (!to_fbo && cur_pass.depth.texture) {
+                    const auto* sc = reinterpret_cast<const GlTexture*>(cur_pass.color[0].texture);
+                    if (Window* win = find_window(sc->window); win && ensure_window_staging(st, *win, pass_w, pass_h)) {
+                        if (cur_pass.color[0].load == LoadOp::load) {
+                            if (!es_ && (!st.srgb_known || st.srgb_enabled)) {
+                                gl_.disable(GL_FRAMEBUFFER_SRGB);
+                                st.srgb_enabled = false;
+                                st.srgb_known = true;
+                            }
+                            bind_fbo(st, GL_READ_FRAMEBUFFER, 0);
+                            (void)bind_cached_single_color_fbo(st, GL_DRAW_FRAMEBUFFER, &win->staging, 0, 0,
+                                                               ctx.is_share());
+                            const GLint iw = static_cast<GLint>(pass_w), ih = static_cast<GLint>(pass_h);
+                            gl_.blitFramebuffer(0, ih, iw, 0, 0, 0, iw, ih, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                        }
+                        cur_pass.color[0].texture = reinterpret_cast<Texture*>(&win->staging);
+                        to_fbo = true;
+                        swapchain_staging_win = win;
+                    }
+                }
                 if (!to_fbo) {
                     cur_draw_fbo = 0;
                     bind_fbo(st, GL_FRAMEBUFFER, 0);
@@ -4089,6 +4160,7 @@ class GlDevice final : public Device {
                                 st.last_pipe = nullptr;
                             }
                             gl_.stencilMaskSeparate(GL_FRONT_AND_BACK, 0xFF);
+                            st.last_pipe = nullptr;
                             gl_.clearBufferfi(GL_DEPTH_STENCIL, 0, cur_pass.depth.clear_depth,
                                               cur_pass.depth.clear_stencil);
                         } else {
@@ -4102,6 +4174,7 @@ class GlDevice final : public Device {
                             }
                             if (has_s && cur_pass.depth.stencil_load == LoadOp::clear) {
                                 gl_.stencilMaskSeparate(GL_FRONT_AND_BACK, 0xFF);
+                                st.last_pipe = nullptr;
                                 gl_.clearStencil(cur_pass.depth.clear_stencil);
                                 gl_.clear(GL_STENCIL_BUFFER_BIT);
                             }
@@ -4188,6 +4261,8 @@ class GlDevice final : public Device {
                                             ds.stencil_read_mask);
                     gl_.stencilFuncSeparate(GL_BACK, to_gl_compare(ds.back.compare), stencil_ref_,
                                             ds.stencil_read_mask);
+                } else {
+                    st.last_pipe = nullptr;
                 }
                 break;
             case CmdKind::bind_vertex_buffers:
@@ -4463,6 +4538,20 @@ class GlDevice final : public Device {
                     if (changed_read_buf) {
                         bind_fbo(st, GL_READ_FRAMEBUFFER, cur_draw_fbo);
                         gl_.readBuffer(GL_COLOR_ATTACHMENT0);
+                    }
+                    if (swapchain_staging_win) {
+                        set_scissor_enabled(st, false);
+                        if (!es_ && (!st.srgb_known || st.srgb_enabled)) {
+                            gl_.disable(GL_FRAMEBUFFER_SRGB);
+                            st.srgb_enabled = false;
+                            st.srgb_known = true;
+                        }
+                        (void)bind_cached_single_color_fbo(st, GL_READ_FRAMEBUFFER, &swapchain_staging_win->staging, 0,
+                                                           0, ctx.is_share());
+                        bind_fbo(st, GL_DRAW_FRAMEBUFFER, 0);
+                        const GLint iw = static_cast<GLint>(pass_w), ih = static_cast<GLint>(pass_h);
+                        gl_.blitFramebuffer(0, 0, iw, ih, 0, ih, iw, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                        swapchain_staging_win = nullptr;
                     }
                 }
                 cur_pipe = nullptr;

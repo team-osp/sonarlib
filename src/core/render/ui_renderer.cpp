@@ -1105,7 +1105,10 @@ void UiRenderer::run(Run& r) {
 
 gpu::Texture* UiRenderer::canvas(gpu::Texture* target, uint32_t width, uint32_t height) {
     canvas_bound_ = nullptr;
-    if (!reads_base_ || commands_.empty() || !target || !width || !height)
+    // OpenGL's default framebuffer 0 cannot attach the overlay's stencil clip mask texture; route masked frames
+    // through the offscreen canvas so stencil clipping runs directly in an FBO with a single final blit to target.
+    const bool need_canvas = reads_base_ || (masks_ && device_.caps().backend == gpu::Backend::gl);
+    if (!need_canvas || commands_.empty() || !target || !width || !height)
         return nullptr;
     const gpu::Format format = device_.texture_desc(target).format;
     if (canvas_ && (canvas_width_ != width || canvas_height_ != height || canvas_format_ != format)) {
