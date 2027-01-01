@@ -70,7 +70,11 @@ extern "C" int lay_run(void)
 }
 
 /* An offset into a pointer of no type, whose reader alone knows the record: none is run. */
-void *lay_entry(int index);
+static void *lay_entry(int index)
+{
+    (void)index;
+    return 0;
+}
 
 extern "C" void lay_untyped(u32 value)
 {
