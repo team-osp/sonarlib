@@ -12,7 +12,10 @@
 #include "ui/ui.hpp"
 
 #include <sonar/dev/render.h>
+#include <sonar/dev/window.h>
 #include <sonar/fs.h>
+#include <sonar/mods.h>
+#include <sonar/render.h>
 #include <sonar/save.h>
 #include <sonar/input.h>
 #include <sonar/log.h>
@@ -32,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <new>
 #include <map>
 #include <set>
@@ -2267,6 +2271,7 @@ TEST_CASE("a hidden rule removes a setting's row everywhere, until the rule goes
     CHECK_EQ(rule("port.flag", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.video.pacing", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.ui.effects", SL_UI_SETTING_HIDDEN), SL_OK);
+    CHECK_EQ(rule("sonar.ui.opacity", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.ui.hud", SL_UI_SETTING_HIDDEN), SL_OK);
     CHECK_EQ(rule("sonar.ui.toasts", SL_UI_SETTING_HIDDEN), SL_OK);
     library.frame();
@@ -3153,8 +3158,8 @@ TEST_CASE("with the overlay's effects off its stream holds draws alone") {
     CHECK(sonar::ui_draw_data().command_count > 0);
     CHECK(renderer.baked.empty());
     CHECK(renderer.textures_known);
-    // The flat sheet's --sheet, 0.83 deep navy blue, where a port hasn't set it.
-    CHECK_EQ(property("sheet", "background-color"), "#071326d4");
+    // Default 80% opacity on sonarlib's deep navy sheet, with effects off or on.
+    CHECK_EQ(property("sheet", "background-color"), "#071326cc");
     // A page clicked opens flat too.
     library.click(nav(sl_ui_find_page("Display")));
     CHECK(draws_alone(sonar::ui_draw_data()));
@@ -3163,14 +3168,14 @@ TEST_CASE("with the overlay's effects off its stream holds draws alone") {
     set_effects(true);
     library.settle();
     CHECK(!sonar::ui_draw_data().reads_base);
-    CHECK_EQ(property("sheet", "background-color"), "#071326a8");
+    CHECK_EQ(property("sheet", "background-color"), "#071326cc");
     set_effects(false);
     library.settle();
     CHECK(draws_alone(sonar::ui_draw_data()));
-    // A port's --sheet stays over plain's.
+    // A port's --sheet keeps its RGB while honoring sonar.ui.opacity.
     REQUIRE_EQ(sl_ui_set_theme_token("sheet", "#203040e0"), SL_OK);
     library.settle();
-    CHECK_EQ(property("sheet", "background-color"), "#203040e0");
+    CHECK_EQ(property("sheet", "background-color"), "#203040cc");
 }
 
 TEST_CASE("the overlay's effects are a setting on the Display page, with its label and cost") {
@@ -4268,6 +4273,530 @@ TEST_CASE("page sections attach isolated markup, stops, inline buttons, fields a
     REQUIRE_EQ(sl_ui_remove_page_section(sec_a), SL_OK);
     REQUIRE_EQ(sl_ui_remove_page_section(sec_a), SL_ERROR_INVALID_ARGUMENT);
     REQUIRE_EQ(sl_ui_remove_page_section(sec_b), SL_OK);
+}
+
+TEST_CASE("native file dialogs work for saves, texture packs and mods") {
+    struct HookState {
+        int calls = 0;
+        sl_file_dialog_kind last_kind = SL_FILE_DIALOG_OPEN_FILE;
+        std::string last_title;
+        std::string last_location;
+        uint32_t last_filter_count = 0;
+        std::string next_path;
+        sl_file_dialog_status next_status = SL_FILE_DIALOG_OK;
+    } hook;
+
+    sl_window_set_file_dialog_hook(
+        [](void* user, const sl_file_dialog_desc* desc) -> sl_result {
+            auto* h = static_cast<HookState*>(user);
+            ++h->calls;
+            h->last_kind = desc->kind;
+            h->last_title = desc->title ? desc->title : "";
+            h->last_location = desc->default_location ? desc->default_location : "";
+            h->last_filter_count = desc->filter_count;
+            sl_window_complete_file_dialog(h->next_status, h->next_path.c_str());
+            return SL_OK;
+        },
+        &hook);
+
+    sonar::test::TempDir temp("ui_file_dialogs");
+    const std::string temp_root = temp.str();
+    Library library;
+    sl_fs_desc fsd{};
+    fsd.user_root = temp_root.c_str();
+    REQUIRE_EQ(sl_fs_init(&fsd), SL_OK);
+    sl_render_desc rdesc{};
+    rdesc.sink = SL_RENDER_SINK_NULL;
+    REQUIRE_EQ(sl_render_init(&rdesc), SL_OK);
+
+    // 1. Saves: native Save/Open file dialogs + host OS path export/import.
+    sl_save_store store{0};
+    REQUIRE_EQ(sl_save_store_open(nullptr, &store), SL_OK);
+    const char payload[] = "dedicated-pc-save-payload";
+    sl_save_section sec{"data", 1, payload, sizeof payload};
+    sl_save_write_desc wdesc{};
+    wdesc.name = "pc_main";
+    wdesc.sections = &sec;
+    wdesc.section_count = 1;
+    REQUIRE_EQ(sl_save_write(store, &wdesc), SL_OK);
+    REQUIRE_EQ(sl_ui_set_save_store(store), SL_OK);
+
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+
+    const std::filesystem::path host_export = temp.path() / "exported_backup";
+    hook.next_status = SL_FILE_DIALOG_OK;
+    hook.next_path = host_export.string();
+
+    library.click("sv-r0");
+    REQUIRE(Library::has("sv-export-browse"));
+    library.click("sv-export-browse");
+    library.frame(1); // dispatches dialog callback on main thread
+    CHECK_EQ(hook.calls, 1);
+    CHECK_EQ(hook.last_kind, SL_FILE_DIALOG_SAVE_FILE);
+    CHECK_EQ(hook.last_filter_count, 2u);
+    CHECK_EQ(Library::text("sv-export-in"), host_export.string() + ".slsave");
+
+    library.click("sv-export-btn");
+    REQUIRE(Library::has("sv-confirm"));
+    library.click("sv-yes");
+    CHECK(std::filesystem::exists(host_export.string() + ".slsave"));
+
+    // Import that host OS .slsave file via Browse; auto-fills a non-colliding Save name.
+    hook.next_path = host_export.string() + ".slsave";
+    library.click("sv-import-browse");
+    library.frame(1);
+    CHECK_EQ(hook.calls, 2);
+    CHECK_EQ(hook.last_kind, SL_FILE_DIALOG_OPEN_FILE);
+    CHECK_EQ(Library::text("sv-import-path-in"), host_export.string() + ".slsave");
+    CHECK_EQ(Library::text("sv-import-name-in"), "exported_backup");
+
+    library.click("sv-import-btn");
+    REQUIRE(Library::has("sv-confirm"));
+    library.click("sv-yes");
+    CHECK(Library::text("sv-status").find("Imported") != std::string::npos);
+
+    // 2. Texture Packs: native folder picker loads an external Dolphin texture pack folder.
+    const std::filesystem::path pack_dir = temp.path() / "MyHDPack";
+    std::filesystem::create_directories(pack_dir);
+    {
+        std::FILE* f = std::fopen((pack_dir / "tex1_32x32_0123456789abcdef_6.png").string().c_str(), "wb");
+        REQUIRE(f != nullptr);
+        std::fclose(f);
+    }
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Texture Packs")), SL_OK);
+    library.frame(2);
+    REQUIRE(Library::has("tp-browse-btn"));
+    CHECK(Library::text("tp-path-hint").find("tex1_*.png") != std::string::npos);
+    hook.next_path = pack_dir.string();
+    library.click("tp-browse-btn");
+    library.frame(1);
+    CHECK_EQ(hook.last_kind, SL_FILE_DIALOG_OPEN_FOLDER);
+    sl_texture_pack_info packs[8]{};
+    const uint32_t pack_count = sl_texture_pack_list(packs, 8);
+    REQUIRE(pack_count >= 1u);
+    CHECK_EQ(std::string(packs[0].name), "MyHDPack");
+
+    // 3. Mods: native folder picker loads an external mod folder.
+    const std::filesystem::path mod_dir = temp.path() / "MyCoolMod";
+    std::filesystem::create_directories(mod_dir / "files");
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Mods")), SL_OK);
+    library.frame(2);
+    REQUIRE(Library::has("md-browse-btn"));
+    CHECK(Library::text("md-path-hint").find("mod.toml") != std::string::npos);
+    hook.next_path = mod_dir.string();
+    library.click("md-browse-btn");
+    library.frame(1);
+    CHECK_EQ(hook.last_kind, SL_FILE_DIALOG_OPEN_FOLDER);
+    sl_mod_info mods[8]{};
+    const uint32_t mod_count = sl_mods_list(mods, 8);
+    REQUIRE(mod_count >= 1u);
+    CHECK_EQ(std::string(mods[0].id), "MyCoolMod");
+
+    // 4. Drag-and-drop: asks the player what to do without silently altering packs, mods, or saves.
+    REQUIRE_EQ(sl_ui_hide(), SL_OK);
+    library.frame(1);
+    const std::filesystem::path drop_tex = temp.path() / "DroppedTexPack";
+    std::filesystem::create_directories(drop_tex);
+    {
+        std::FILE* f = std::fopen((drop_tex / "tex1_16x16_abcdef0123456789_6.dds").string().c_str(), "wb");
+        REQUIRE(f != nullptr);
+        std::fclose(f);
+    }
+    sl_ui_event drop{};
+    drop.type = SL_UI_EVENT_DROP_FILE;
+    const std::string drop_tex_str = drop_tex.string();
+    drop.text = drop_tex_str.c_str();
+    CHECK_EQ(sl_ui_handle_event(&drop), 1);
+    CHECK_EQ(sl_ui_is_visible(), 1);
+    library.frame(2);
+    REQUIRE(Library::has("drop-confirm"));
+    CHECK_EQ(Library::text("drop-opt-0"), "Add as Texture Pack");
+    CHECK_EQ(Library::text("drop-opt-1"), "Add as Mod");
+    // Cancel leaves the pack list unchanged.
+    const uint32_t packs_before = sl_texture_pack_list(packs, 8);
+    library.click("drop-cancel");
+    CHECK(!Library::has("drop-confirm"));
+    CHECK_EQ(sl_texture_pack_list(packs, 8), packs_before);
+
+    // Drop again and confirm "Add as Texture Pack".
+    CHECK_EQ(sl_ui_handle_event(&drop), 1);
+    library.frame(1);
+    library.click("drop-opt-0");
+    CHECK(!Library::has("drop-confirm"));
+    CHECK_EQ(sl_texture_pack_list(packs, 8), packs_before + 1u);
+
+    // Drop a .slsave file with the same stem as an existing PC save ("pc_main.slsave"): must ask and pick a fresh
+    // non-colliding name ("pc_main-2") so the existing PC save is never overwritten automatically.
+    const std::filesystem::path drop_save = temp.path() / "pc_main.slsave";
+    std::filesystem::copy_file(host_export.string() + ".slsave", drop_save);
+    const std::string drop_save_str = drop_save.string();
+    drop.text = drop_save_str.c_str();
+    CHECK_EQ(sl_ui_handle_event(&drop), 1);
+    library.frame(1);
+    REQUIRE(Library::has("drop-confirm"));
+    CHECK_EQ(Library::text("drop-opt-0"), "Open in Saves Importer");
+    library.click("drop-opt-0");
+    library.frame(1);
+    CHECK_EQ(Library::text("sv-import-path-in"), drop_save_str);
+    CHECK_EQ(Library::text("sv-import-name-in"), "pc_main-2");
+
+    // Cleanup.
+    sl_window_set_file_dialog_hook(nullptr, nullptr);
+    (void)sl_ui_set_save_store(sl_save_store{0});
+    sl_save_store_close(store);
+    sl_mods_shutdown();
+    sl_render_shutdown();
+    sl_fs_shutdown();
+}
+
+TEST_CASE("SavesPage lists recent backups, restores them, and fires the save change callback") {
+    Library library;
+    sl_save_store_desc sdesc{};
+    sdesc.flags = SL_SAVE_STORE_MEMORY;
+    sdesc.backups = 4;
+    sl_save_store store{};
+    REQUIRE_EQ(sl_save_store_open(&sdesc, &store), SL_OK);
+
+    const auto write_val = [&](uint32_t val, int64_t ts) {
+        sl_save_metadata meta{};
+        meta.saved_at_unix_ms = ts;
+        const sl_save_section sec{"game", 1, &val, sizeof val};
+        sl_save_write_desc desc{};
+        desc.name = "hero";
+        desc.metadata = &meta;
+        desc.sections = &sec;
+        desc.section_count = 1;
+        REQUIRE_EQ(sl_save_write(store, &desc), SL_OK);
+    };
+    write_val(101, 1700000000000LL);
+    write_val(202, 1700000060000LL);
+
+    std::string changed_name;
+    REQUIRE_EQ(
+        sl_ui_set_save_change_callback(
+            [](void* user, sl_save_store, const char* name) { *static_cast<std::string*>(user) = name ? name : ""; },
+            &changed_name),
+        SL_OK);
+    REQUIRE_EQ(sl_ui_set_save_store(store), SL_OK);
+    REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Saves")), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+
+    CHECK(Library::text("sv-r0").find("1 backup") != std::string::npos);
+    library.click("sv-r0");
+    REQUIRE(Library::has("sv-rst-1"));
+    library.click("sv-rst-1");
+    REQUIRE(Library::has("sv-confirm"));
+    CHECK(Library::text("sv-ask").find("Restore backup #1") != std::string::npos);
+    library.click("sv-yes");
+    CHECK_EQ(changed_name, "hero");
+
+    sl_save save{};
+    REQUIRE_EQ(sl_save_load(store, "hero", &save, nullptr), SL_OK);
+    sl_save_section sec{};
+    REQUIRE_EQ(sl_save_find_section(save, "game", &sec), SL_OK);
+    uint32_t restored = 0;
+    std::memcpy(&restored, sec.data, sizeof restored);
+    CHECK_EQ(restored, 101u);
+    sl_save_release(save);
+
+    REQUIRE_EQ(sl_ui_set_save_change_callback(nullptr, nullptr), SL_OK);
+    REQUIRE_EQ(sl_ui_set_save_store(sl_save_store{0}), SL_OK);
+    sl_save_store_close(store);
+}
+
+TEST_CASE("SL_UI_SECTION_REPLACE hides built-in Saves page body while attached") {
+    Library library;
+    sl_save_store_desc sdesc{};
+    sdesc.flags = SL_SAVE_STORE_MEMORY;
+    sl_save_store store{};
+    REQUIRE_EQ(sl_save_store_open(&sdesc, &store), SL_OK);
+    REQUIRE_EQ(sl_ui_set_save_store(store), SL_OK);
+    const sl_ui_page saves = sl_ui_find_page("Saves");
+    REQUIRE_EQ(sl_ui_select_page(saves), SL_OK);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    library.frame(2);
+    CHECK(Library::has("sv-list"));
+
+    sl_ui_section_desc desc{};
+    desc.flags = SL_UI_SECTION_BEFORE | SL_UI_SECTION_REPLACE;
+    desc.write = [](void*, sl_ui_writer* w, int) {
+        sl_ui_write_section(w, "Custom saves");
+        sl_ui_write_leaf(w, "div", "custom-body", "row first");
+        sl_ui_write_text(w, "Owned by kit");
+        sl_ui_write_section_close(w);
+    };
+    sl_ui_section sec{};
+    REQUIRE_EQ(sl_ui_add_page_section(saves, &desc, &sec), SL_OK);
+    library.frame(2);
+    CHECK(!Library::has("sv-list"));
+    char sec_id[32];
+    std::snprintf(sec_id, sizeof sec_id, "sec%u-custom-body", sec.id);
+    CHECK(Library::has(sec_id));
+
+    REQUIRE_EQ(sl_ui_remove_page_section(sec), SL_OK);
+    library.frame(2);
+    CHECK(Library::has("sv-list"));
+
+    REQUIRE_EQ(sl_ui_set_save_store(sl_save_store{0}), SL_OK);
+    sl_save_store_close(store);
+}
+
+namespace {
+
+uint32_t test_zip_crc32(const uint8_t* data, size_t size) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < size; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b)
+            crc = (crc & 1u) ? (0xEDB88320u ^ (crc >> 1)) : (crc >> 1);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+void write_stored_zip(const std::filesystem::path& zip_path, const char* member_name, const uint8_t* content,
+                      size_t content_size) {
+    auto push16 = [](std::vector<uint8_t>& v, uint16_t x) {
+        v.push_back(static_cast<uint8_t>(x & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 8) & 0xFFu));
+    };
+    auto push32 = [](std::vector<uint8_t>& v, uint32_t x) {
+        v.push_back(static_cast<uint8_t>(x & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 8) & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 16) & 0xFFu));
+        v.push_back(static_cast<uint8_t>((x >> 24) & 0xFFu));
+    };
+    const uint16_t name_len = static_cast<uint16_t>(std::strlen(member_name));
+    const uint32_t crc = test_zip_crc32(content, content_size);
+    const uint32_t sz = static_cast<uint32_t>(content_size);
+
+    std::vector<uint8_t> out;
+    // Local file header.
+    push32(out, 0x04034B50u);
+    push16(out, 20);
+    push16(out, 0);
+    push16(out, 0); // store (uncompressed)
+    push16(out, 0);
+    push16(out, 0);
+    push32(out, crc);
+    push32(out, sz);
+    push32(out, sz);
+    push16(out, name_len);
+    push16(out, 0);
+    out.insert(out.end(), member_name, member_name + name_len);
+    out.insert(out.end(), content, content + content_size);
+
+    const uint32_t cd_offset = static_cast<uint32_t>(out.size());
+    // Central directory header.
+    push32(out, 0x02014B50u);
+    push16(out, 20);
+    push16(out, 20);
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, 0);
+    push32(out, crc);
+    push32(out, sz);
+    push32(out, sz);
+    push16(out, name_len);
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, 0);
+    push32(out, 0);
+    push32(out, 0);
+    out.insert(out.end(), member_name, member_name + name_len);
+
+    const uint32_t cd_size = static_cast<uint32_t>(out.size()) - cd_offset;
+    // End of central directory record.
+    push32(out, 0x06054B50u);
+    push16(out, 0);
+    push16(out, 0);
+    push16(out, 1);
+    push16(out, 1);
+    push32(out, cd_size);
+    push32(out, cd_offset);
+    push16(out, 0);
+
+    std::FILE* fp = std::fopen(zip_path.string().c_str(), "wb");
+    REQUIRE(fp != nullptr);
+    REQUIRE_EQ(std::fwrite(out.data(), 1, out.size(), fp), out.size());
+    std::fclose(fp);
+}
+
+} // namespace
+
+TEST_CASE("texture pack archives extract via drag-and-drop and reject path traversal") {
+    sonar::test::TempDir temp("ui-archive");
+    sl_fs_desc fdesc{};
+    fdesc.org_name = "sonarlib-test";
+    fdesc.app_name = "ui-archive";
+    const std::string root_str = temp.path().string();
+    fdesc.user_root = root_str.c_str();
+    REQUIRE_EQ(sl_init(nullptr), SL_OK);
+    REQUIRE_EQ(sl_fs_init(&fdesc), SL_OK);
+    sl_render_desc rdesc{};
+    REQUIRE_EQ(sl_render_init(&rdesc), SL_OK);
+    sl_ui_desc udesc{};
+    REQUIRE_EQ(sl_ui_init(&udesc), SL_OK);
+
+    const std::filesystem::path zip_path = temp.path() / "MyZipPack.zip";
+    const uint8_t fake_png[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    write_stored_zip(zip_path, "Wrapper/tex1_16x16_0123456789abcdef_6.png", fake_png, sizeof fake_png);
+
+    // Drop the .zip archive onto the window and accept the primary option ("Extract & Install as Texture Pack").
+    sl_ui_event drop{};
+    drop.type = SL_UI_EVENT_DROP_FILE;
+    const std::string zip_str = zip_path.string();
+    drop.text = zip_str.c_str();
+    CHECK_EQ(sl_ui_handle_event(&drop), 1);
+
+    sl_ui_frame_desc fr{};
+    fr.width = 1280;
+    fr.height = 720;
+    fr.delta_seconds = 1.0f / 60.0f;
+    REQUIRE_EQ(sl_ui_frame(&fr), SL_OK);
+    REQUIRE(Library::has("drop-confirm"));
+    REQUIRE(Library::has("drop-opt-0"));
+
+    sl_ui_event enter{};
+    enter.type = SL_UI_EVENT_KEY;
+    enter.code = SL_INPUT_KEY_RETURN;
+    enter.down = 1;
+    CHECK_EQ(sl_ui_handle_event(&enter), 1);
+
+    // Poll frames while the background extraction finishes.
+    bool loaded = false;
+    for (int i = 0; i < 200; ++i) {
+        REQUIRE_EQ(sl_ui_frame(&fr), SL_OK);
+        sl_texture_pack_info packs[8]{};
+        const uint32_t n = sl_texture_pack_list(packs, 8);
+        for (uint32_t p = 0; p < n; ++p)
+            if (std::strcmp(packs[p].name, "MyZipPack") == 0)
+                loaded = true;
+        if (loaded)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(loaded);
+    CHECK(std::filesystem::exists(temp.path() / "textures" / "MyZipPack" / "tex1_16x16_0123456789abcdef_6.png"));
+
+    // Verify path traversal archives (../escaped.txt) are rejected safely.
+    const std::filesystem::path bad_zip = temp.path() / "EvilPack.zip";
+    write_stored_zip(bad_zip, "../escaped.txt", fake_png, sizeof fake_png);
+    const std::string bad_str = bad_zip.string();
+    drop.text = bad_str.c_str();
+    CHECK_EQ(sl_ui_handle_event(&drop), 1);
+    REQUIRE_EQ(sl_ui_frame(&fr), SL_OK);
+    CHECK_EQ(sl_ui_handle_event(&enter), 1);
+    for (int i = 0; i < 40; ++i) {
+        REQUIRE_EQ(sl_ui_frame(&fr), SL_OK);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(!std::filesystem::exists(temp.path() / "textures" / "escaped.txt"));
+    CHECK(!std::filesystem::exists(temp.path() / "escaped.txt"));
+
+    sl_ui_shutdown();
+    sl_render_shutdown();
+    sl_fs_shutdown();
+    sl_shutdown();
+}
+
+TEST_CASE("the overlay opacity slider controls sheet transparency and persists across restarts") {
+    char saved[4096] = {};
+    {
+        Library library;
+        const sl_setting opacity = sl_settings_find("sonar.ui.opacity");
+        REQUIRE(opacity.id != 0);
+        sl_setting_info info{};
+        REQUIRE_EQ(sl_settings_get_info(opacity, &info), SL_OK);
+        CHECK_EQ(std::string(info.label), "Overlay opacity");
+        CHECK_EQ(info.type, SL_SETTING_INT);
+        CHECK_EQ(info.apply, SL_SETTING_APPLY_NOW);
+        CHECK_EQ(info.min_int, 25);
+        CHECK_EQ(info.max_int, 100);
+        CHECK_EQ(sl_settings_get_int(opacity), 80);
+        CHECK_EQ(std::string(sl_settings_get_unit(opacity)), "%");
+        CHECK_EQ(sl_settings_get_cost(opacity, 0), SL_SETTING_COST_FREE);
+        CHECK(sonar::ui::layout_has_key("sonar.ui.opacity"));
+
+        REQUIRE_EQ(sl_ui_select_page(sl_ui_find_page("Display")), SL_OK);
+        REQUIRE_EQ(sl_ui_show(), SL_OK);
+        library.settle();
+
+        const std::string row = Library::row(opacity);
+        REQUIRE(Library::has(row.c_str()));
+        CHECK(Library::text(row.c_str()).find("Overlay opacity") != std::string::npos);
+        CHECK(Library::text(row.c_str()).find("80%") != std::string::npos);
+        CHECK_EQ(property("sheet", "background-color"), "#071326cc");
+
+        // Click slider at right end: 100% full opaqueness (RmlUi omits "ff" for opaque colors).
+        const std::string track = "tr-" + row;
+        library.click(track, 1.0f);
+        library.frame();
+        CHECK_EQ(sl_settings_get_int(opacity), 100);
+        CHECK_EQ(property("sheet", "--sheet"), "#071326ff");
+        CHECK_EQ(property("sheet", "background-color"), "#071326");
+        CHECK_EQ(property("topbar", "background-color"), "#040d1c55");
+
+        // Click slider at left end: 25% quite transparent (not invisible).
+        library.click(track, 0.0f);
+        library.frame();
+        CHECK_EQ(sl_settings_get_int(opacity), 25);
+        CHECK_EQ(property("sheet", "--sheet"), "#07132640");
+        CHECK_EQ(property("sheet", "background-color"), "#07132640");
+        CHECK_EQ(property("topbar", "background-color"), "#040d1c15");
+
+        // Port theme sheet token keeps its RGB while following sonar.ui.opacity.
+        REQUIRE_EQ(sl_ui_set_theme_token("sheet", "#061224a4"), SL_OK);
+        library.frame();
+        CHECK_EQ(property("sheet", "background-color"), "#06122440");
+        REQUIRE_EQ(sl_settings_set_int(opacity, 100), SL_OK);
+        library.frame();
+        CHECK_EQ(property("sheet", "--sheet"), "#061224ff");
+        CHECK_EQ(property("sheet", "background-color"), "#061224");
+        REQUIRE_EQ(sl_ui_set_theme_token("sheet", nullptr), SL_OK);
+        library.frame();
+        CHECK_EQ(property("sheet", "--sheet"), "#071326ff");
+        CHECK_EQ(property("sheet", "background-color"), "#071326");
+
+        // Close and reopen overlay: keeps chosen opacity.
+        REQUIRE_EQ(sl_settings_set_int(opacity, 45), SL_OK);
+        library.frame();
+        REQUIRE_EQ(sl_ui_hide(), SL_OK);
+        library.frame();
+        REQUIRE_EQ(sl_ui_show(), SL_OK);
+        library.frame();
+        CHECK_EQ(sl_settings_get_int(opacity), 45);
+        CHECK_EQ(property("sheet", "background-color"), "#07132673");
+
+        // Save settings to TOML before shutting down.
+        size_t len = 0;
+        REQUIRE_EQ(sl_settings_save_text(saved, sizeof saved, &len), SL_OK);
+        CHECK(std::string(saved, len).find("opacity = 45") != std::string::npos);
+    }
+
+    // Fresh library session: load saved TOML before sl_ui_init and verify opacity persists.
+    sl_init_desc init{};
+    init.app_name = "test";
+    REQUIRE_EQ(sl_init(&init), SL_OK);
+    sl_settings_error err{};
+    REQUIRE_EQ(sl_settings_load_text(saved, std::strlen(saved), &err), SL_OK);
+    REQUIRE_EQ(sl_ui_init(nullptr), SL_OK);
+    const sl_setting opacity = sl_settings_find("sonar.ui.opacity");
+    REQUIRE(opacity.id != 0);
+    CHECK_EQ(sl_settings_get_int(opacity), 45);
+    REQUIRE_EQ(sl_ui_show(), SL_OK);
+    sl_ui_frame_desc fr{};
+    fr.width = 1280;
+    fr.height = 720;
+    fr.delta_seconds = 1.0f / 60.0f;
+    REQUIRE_EQ(sl_ui_frame(&fr), SL_OK);
+    CHECK_EQ(property("sheet", "background-color"), "#07132673");
+    sl_ui_shutdown();
+    sl_shutdown();
 }
 
 TEST_CASE("ui.h is valid C") { CHECK_EQ(sl_test_ui_c(), 0); }

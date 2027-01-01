@@ -438,18 +438,22 @@ TEST_CASE("gx texture cache: a texture the render module refuses is not kept") {
     CHECK_EQ(kept(), 0u);
 }
 
-TEST_CASE("gx texture cache: a texture nothing finds for 30 frames is released") {
+TEST_CASE("gx texture cache: a texture nothing finds for cache_frames_kept frames is released") {
     Library library;
+    sl_render_texture_caps caps{};
+    sl_render_get_texture_caps(&caps);
+    REQUIRE(caps.cache_frames_kept > 0u);
+    const uint32_t keep = caps.cache_frames_kept;
     sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
     REQUIRE(cache != nullptr);
     const sl_gx_texture t = i8(black, 8, 4);
     const sl_texture first = sl_gx_texture_cache_get(cache, &t, 1);
     REQUIRE(first.id != 0);
-    for (int i = 0; i < 30; ++i)
+    for (uint32_t i = 0; i < keep; ++i)
         sl_gx_texture_cache_frame(cache);
     CHECK_EQ(kept(), 1u);
-    CHECK_EQ(sl_gx_texture_cache_get(cache, &t, 1).id, first.id); // found again, at frame 30
-    for (int i = 0; i < 30; ++i)
+    CHECK_EQ(sl_gx_texture_cache_get(cache, &t, 1).id, first.id); // found again, at frame `keep`
+    for (uint32_t i = 0; i < keep; ++i)
         sl_gx_texture_cache_frame(cache);
     CHECK_EQ(kept(), 1u);
     sl_gx_texture_cache_frame(cache);
@@ -458,7 +462,7 @@ TEST_CASE("gx texture cache: a texture nothing finds for 30 frames is released")
     CHECK(again.id != 0);
     CHECK(again.id != first.id);
     // Found every frame, it is kept.
-    for (int i = 0; i < 31; ++i) {
+    for (uint32_t i = 0; i < keep + 1u; ++i) {
         sl_gx_texture_cache_frame(cache);
         CHECK_EQ(sl_gx_texture_cache_get(cache, &t, 1).id, again.id);
     }
@@ -470,6 +474,9 @@ TEST_CASE("gx texture cache: a texture nothing finds for 30 frames is released")
 
 TEST_CASE("gx texture cache: textures kept while others are released are found by either call") {
     Library library;
+    sl_render_texture_caps caps{};
+    sl_render_get_texture_caps(&caps);
+    const uint32_t keep = caps.cache_frames_kept;
     sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
     REQUIRE(cache != nullptr);
     // 12 textures, texel i in all 32 bytes of texture i; the odd ones are asked for every frame, the even ones once.
@@ -487,14 +494,14 @@ TEST_CASE("gx texture cache: textures kept while others are released are found b
         REQUIRE(made[i].id != 0);
     }
     CHECK_EQ(kept(), count);
-    for (int frame = 0; frame < 31; ++frame) {
+    for (uint32_t frame = 0; frame < keep + 1u; ++frame) {
         sl_gx_texture_cache_frame(cache);
         for (uint32_t i = 1; i < count; i += 2) {
             CHECK_EQ(sl_gx_texture_cache_get(cache, &t[i], 1).id, made[i].id);
             CHECK_EQ(sl_gx_texture_cache_get_hashed(cache, &t[i], hashes[i]).id, made[i].id);
         }
     }
-    // The even ones went at the 31st frame, from among the kept ones; the odd ones are still found by either call, and
+    // The even ones went at frame keep + 1, from among the kept ones; the odd ones are still found by either call, and
     // an even one is made again under a new id.
     CHECK_EQ(kept(), count / 2);
     for (uint32_t i = 1; i < count; i += 2) {
@@ -516,8 +523,11 @@ TEST_CASE("gx texture cache: textures kept while others are released are found b
     CHECK_EQ(kept(), 0u);
 }
 
-TEST_CASE("gx texture cache: a texture made ahead is held until its texels change, and released 30 frames after") {
+TEST_CASE("gx texture cache: a texture made ahead is held until its texels change, and released after keep frames") {
     Library library;
+    sl_render_texture_caps caps{};
+    sl_render_get_texture_caps(&caps);
+    const uint32_t keep = caps.cache_frames_kept;
     sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
     REQUIRE(cache != nullptr);
     // A chain of two levels, 8 x 4 and 4 x 2, each a 32-byte tile, then one 8 x 4 level.
@@ -535,7 +545,7 @@ TEST_CASE("gx texture cache: a texture made ahead is held until its texels chang
     // Made ahead again from the same bytes, a texture is held once. Drawn, each is the texture made ahead.
     CHECK_EQ(sl_gx_texture_cache_prepare(cache, chain, 2).id, held.id);
     CHECK_EQ(kept(), 2u);
-    for (int i = 0; i < 100; ++i)
+    for (uint32_t i = 0; i < keep + 100u; ++i)
         sl_gx_texture_cache_frame(cache);
     CHECK_EQ(kept(), 2u);
     CHECK_EQ(sl_gx_texture_cache_get(cache, chain, 2).id, held.id);
@@ -546,9 +556,9 @@ TEST_CASE("gx texture cache: a texture made ahead is held until its texels chang
     sl_gx_texture_cache_texels_changed(cache, nullptr, 16);
     sl_gx_texture_cache_texels_changed(nullptr, texels.data(), 16);
     // A change to the second level's last byte ends the chain's hold, not the other's: the chain is released once
-    // nothing has found it for 30 frames, and made again when next asked for.
+    // nothing has found it for keep frames, and made again when next asked for.
     sl_gx_texture_cache_texels_changed(cache, texels.data() + 63, 1);
-    for (int i = 0; i < 30; ++i)
+    for (uint32_t i = 0; i < keep; ++i)
         sl_gx_texture_cache_frame(cache);
     CHECK_EQ(kept(), 2u);
     sl_gx_texture_cache_frame(cache);
@@ -563,7 +573,7 @@ TEST_CASE("gx texture cache: a texture made ahead is held until its texels chang
     const sl_texture replaced = sl_gx_texture_cache_prepare_hashed(cache, &other, sl_hash_xxh3(other.data, 32, 0));
     REQUIRE(replaced.id != 0);
     CHECK(replaced.id != held_other.id);
-    for (int i = 0; i < 31; ++i)
+    for (uint32_t i = 0; i < keep + 1u; ++i)
         sl_gx_texture_cache_frame(cache);
     CHECK_EQ(kept(), 1u);
     CHECK_EQ(sl_gx_texture_cache_get(cache, &other, 1).id, replaced.id);
@@ -924,7 +934,7 @@ TEST_CASE("gx texture cache: null sink texture caps default to full desktop fide
     sl_render_texture_caps stopped{};
     sl_render_get_texture_caps(&stopped);
     CHECK_EQ(stopped.max_texture_texels, 0u);
-    CHECK_EQ(stopped.cache_frames_kept, 30u);
+    CHECK_EQ(stopped.cache_frames_kept, 1800u);
     CHECK_EQ(stopped.prefer_16bit, 0u);
     CHECK_EQ(stopped.supports_bc1, 1u);
     CHECK_EQ(stopped.supports_mipmaps, 1u);
@@ -934,7 +944,7 @@ TEST_CASE("gx texture cache: null sink texture caps default to full desktop fide
     sl_render_texture_caps caps{};
     sl_render_get_texture_caps(&caps);
     CHECK_EQ(caps.max_texture_texels, 0u);
-    CHECK_EQ(caps.cache_frames_kept, 30u);
+    CHECK_EQ(caps.cache_frames_kept, 1800u);
     CHECK_EQ(caps.prefer_16bit, 0u);
     CHECK_EQ(caps.supports_bc1, 1u);
     CHECK_EQ(caps.supports_mipmaps, 1u);

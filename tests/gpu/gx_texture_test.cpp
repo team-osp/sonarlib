@@ -957,3 +957,33 @@ TEST_CASE("gpu gx textures: a pack's BC7 replacement of one level is drawn with 
     sl_texture_release(reference);
     sl_gx_texture_cache_destroy(cache);
 }
+
+TEST_CASE("gpu gx texture cache: GPU sink retains intermittent CI textures past 30 frames without thrashing") {
+    Library library;
+    sl_render_texture_caps caps{};
+    sl_render_get_texture_caps(&caps);
+    CHECK(caps.cache_frames_kept >= 1800u);
+
+    sl_gx_texture_cache* cache = sl_gx_texture_cache_create();
+    REQUIRE(cache != nullptr);
+    Bytes bytes(42);
+    const std::vector<uint8_t> indices = bytes.take(sl_gx_texture_size(SL_GX_TF_CI8, 16, 16));
+    const std::vector<uint8_t> tlut = bytes.take(256u * 2u);
+    sl_gx_texture ci{};
+    ci.format = SL_GX_TF_CI8;
+    ci.width = 16;
+    ci.height = 16;
+    ci.data = indices.data();
+    ci.size = indices.size();
+    ci.tlut = tlut.data();
+    ci.tlut_format = SL_GX_TL_RGB5A3;
+    ci.tlut_count = 256;
+
+    const sl_texture first = sl_gx_texture_cache_get(cache, &ci, 1);
+    REQUIRE(first.id != 0);
+    for (int i = 0; i < 120; ++i)
+        sl_gx_texture_cache_frame(cache);
+    const sl_texture again = sl_gx_texture_cache_get(cache, &ci, 1);
+    CHECK_EQ(again.id, first.id);
+    sl_gx_texture_cache_destroy(cache);
+}

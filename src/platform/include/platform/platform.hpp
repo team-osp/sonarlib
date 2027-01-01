@@ -205,6 +205,42 @@ bool set_clipboard_text(const char* text);
 // without video or text. Allocates inside SDL: for a paste, not every frame.
 bool clipboard_text(char* out, size_t cap);
 
+// ---- Native file dialogs ------------------------------------------------------------------------------------------
+
+enum class FileDialogKind : uint8_t { open_file, save_file, open_folder };
+enum class FileDialogStatus : uint8_t { ok, cancelled, error };
+
+struct FileDialogFilter {
+    const char* name;    // user-visible label, e.g. "GameCube Saves"
+    const char* pattern; // semicolon-separated extensions without dots ("raw;gcp;gci"), or "*"
+};
+
+struct FileDialogDesc {
+    FileDialogKind kind = FileDialogKind::open_file;
+    uint32_t window = 0;                    // parent platform window id, or 0 for none
+    const char* title = nullptr;            // dialog title; null for platform default
+    const char* default_location = nullptr; // starting host folder (ending with separator) or file path; null: default
+    const char* accept_label = nullptr;     // optional accept button label; null: default
+    const FileDialogFilter* filters = nullptr;
+    uint32_t filter_count = 0;
+};
+
+using FileDialogFn = void (*)(void* user, FileDialogStatus status, const char* path, const char* error);
+
+// True when the running platform and video driver can open native desktop file/folder pickers (Linux, Windows, macOS
+// with a desktop video driver; false without SDL3, on consoles, or on dummy/offscreen drivers). Main thread.
+bool file_dialog_available();
+// Launches a native file or folder picker asynchronously. Copies desc's strings and filters before returning and calls
+// `callback` once when the user accepts, cancels, or an error occurs (possibly on another thread). Returns SL_OK if
+// launched, SL_ERROR_UNSUPPORTED when unavailable, SL_ERROR_INVALID_ARGUMENT for bad desc/callback, or
+// SL_ERROR_OUT_OF_MEMORY. Main thread.
+sl_result show_file_dialog(const FileDialogDesc& desc, FileDialogFn callback, void* user);
+
+// Pops one file or folder path dropped onto a platform window during poll(), writing the UTF-8 host path into `out`
+// (NUL-terminated) and the target platform window id into *window (when non-null). Returns false when the queue is
+// empty. Main thread.
+bool poll_dropped_file(uint32_t* window, char* out, size_t cap);
+
 // ---- The window surface -------------------------------------------------------------------------------------------
 
 // A window's software surface, presented black: what presentation runs on while the window has no swapchain. Bits of

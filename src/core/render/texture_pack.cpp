@@ -562,12 +562,25 @@ uint32_t TexturePacks::list_packs(sl_texture_pack_info* out, uint32_t capacity) 
     return count;
 }
 
-sl_result TexturePacks::add_pack(const char* path) {
-    if (!path || !path[0])
+sl_result TexturePacks::add_pack(const char* raw_path) {
+    if (!raw_path || !raw_path[0])
         return SL_ERROR_INVALID_ARGUMENT;
     if (!sonar::fs::global_file_system().running())
         return SL_ERROR_NOT_INITIALIZED;
-    const std::string_view sv(path);
+    std::string_view sv(raw_path);
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
+        sv.remove_prefix(1);
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
+        sv.remove_suffix(1);
+    if (sv.size() >= 2 && ((sv.front() == '"' && sv.back() == '"') || (sv.front() == '\'' && sv.back() == '\''))) {
+        sv.remove_prefix(1);
+        sv.remove_suffix(1);
+    }
+    if (sv.empty() || sv.size() >= SL_FS_PATH_SIZE)
+        return SL_ERROR_INVALID_ARGUMENT;
+    char path[SL_FS_PATH_SIZE];
+    std::memcpy(path, sv.data(), sv.size());
+    path[sv.size()] = '\0';
     if (is_vfs_root(sv)) {
         sl_file_info info{};
         if (sl_fs_stat(path, &info) != SL_OK || !info.is_directory)

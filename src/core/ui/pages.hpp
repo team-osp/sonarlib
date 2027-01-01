@@ -27,6 +27,7 @@
 #include "ui/classes.hpp"
 #include "ui/stats.hpp"
 
+#include <sonar/base/config.h>
 #include <sonar/base/string.hpp>
 #include <sonar/base/vector.hpp>
 #include <sonar/dev/render.h>
@@ -37,6 +38,11 @@
 #include <sonar/save.h>
 #include <sonar/settings.h>
 #include <sonar/ui.h>
+#if !defined(SL_PLATFORM_CONSOLE)
+#include <atomic>
+#include <mutex>
+#include <thread>
+#endif
 
 #include <cstdint>
 #include <string_view>
@@ -335,6 +341,15 @@ class ClassesPage {
 class SavesPage {
   public:
     void set_store(sl_save_store store);
+    void set_change_callback(sl_ui_save_change_fn fn, void* user) {
+        on_change_ = fn;
+        on_change_user_ = user;
+    }
+    bool has_store() const { return store_.id != 0; }
+    void set_window(sl_window window) { window_ = window; }
+    // Pre-fills the Import section from a dropped or picked .slsave file with a non-colliding save name so existing
+    // saves are never overwritten without explicit confirmation.
+    void prepare_import_path(const char* path);
     // opened: the page did not show the frame before, so its list is refreshed.
     // has_sections: true when extension sections are attached to the Saves page.
     void write(Markup& markup, bool opened, bool has_sections);
@@ -353,7 +368,7 @@ class SavesPage {
     void drop_pictures();
 
   private:
-    enum class Action : uint8_t { none, export_save, import_save, remove_save };
+    enum class Action : uint8_t { none, export_save, import_save, remove_save, restore_backup };
 
     struct Row {
         char name[SL_SAVE_NAME_MAX_LEN + 1];
@@ -363,18 +378,26 @@ class SavesPage {
         int64_t saved_at_unix_ms;
         uint32_t mod_count;
         uint32_t image_width, image_height;
+        uint32_t backup_count;
         sl_result load; // SL_OK, or why the save did not load
     };
 
     static int list_one(void* user, const char* name);
+    static void on_export_picked(void* user, sl_file_dialog_status status, const char* path);
+    static void on_import_picked(void* user, sl_file_dialog_status status, const char* path);
     void refresh();
+    void refresh_selected_backups();
     void select(int row);
-    void ask(Action action);
+    void ask(Action action, uint32_t copy = 0);
     void perform();
+    void suggest_import_name(const char* path, bool avoid_existing);
     sl_result export_save(const char* name, const char* path);
     sl_result import_save(const char* name, const char* path);
 
     sl_save_store store_{0};
+    sl_window window_{0};
+    sl_ui_save_change_fn on_change_ = nullptr;
+    void* on_change_user_ = nullptr;
     Row rows_[max_saves];
     Vector<uint8_t> pictures_[max_saves]; // each row's image_rgba8, copied when the list is read
     uint32_t list_ = 0;                   // the list's number, in its pictures' sources
@@ -383,7 +406,10 @@ class SavesPage {
     uint32_t row_count_ = 0;
     bool truncated_ = false;
     int selected_ = -1;
+    sl_save_backup_info selected_backups_[SL_SAVE_MAX_BACKUPS]{};
+    uint32_t selected_backup_count_ = 0;
     Action pending_ = Action::none;
+    uint32_t action_copy_ = 0;
     char action_name_[SL_SAVE_NAME_MAX_LEN + 1] = {};
     char action_path_[SL_FS_PATH_SIZE] = {};
     char export_path_[SL_FS_PATH_SIZE] = {};
@@ -437,50 +463,92 @@ class PlayersPage {
     bool notice_warn_ = false;
 };
 
+// Background non-blocking archive extractor shared by TexturePacksPage and ModsPage so large .7z / .zip packs
+// never freeze the UI or render loop while extracting.
+struct ArchiveInstallJob {
+    ~ArchiveInstallJob();
+
+    bool active() const;
+    void label(char (&out)[96]) const;
+    sl_result start(const char* archive_path, const char* target_root_dir, bool target_is_user_dir);
+    bool take_finished(sl_result& out_result, char (&out_dest)[SL_FS_PATH_SIZE], char (&out_error)[160],
+                       char (&out_name)[96], bool& out_is_user_dir);
+
+  private:
+#if !defined(SL_PLATFORM_CONSOLE)
+    mutable std::mutex mutex_;
+    std::thread worker_;
+    std::atomic<bool> running_{false};
+    std::atomic<bool> finished_{false};
+    std::atomic<bool> cancel_{false};
+    sl_result result_ = SL_OK;
+    bool is_user_dir_ = false;
+    char label_[96] = {};
+    char dest_[SL_FS_PATH_SIZE] = {};
+    char error_[160] = {};
+#endif
+};
+
 // Dynamic multi-pack Texture Pack Manager: master toggle, stacked pack list with priority Up/Down and On/Off,
-// external folder loading and live reload.
+// external folder and archive (.zip/.7z) loading, and live reload.
 class TexturePacksPage {
   public:
     static constexpr size_t notice_size = 160;
     static constexpr uint32_t max_packs = 64;
 
+    void set_window(sl_window window) { window_ = window; }
     void write(Markup& markup, bool opened, Snapshot& snapshot, const SettingRules& rules);
     bool act(const char* act, const char* value);
     void field(const char* name, const char* text);
     bool take_notice(char (&out)[notice_size], bool& warn);
+    sl_result add_folder(const char* path);
+    sl_result add_archive(const char* path);
+    void poll_archive();
 
   private:
+    static void on_folder_picked(void* user, sl_file_dialog_status status, const char* path);
+    static void on_archive_picked(void* user, sl_file_dialog_status status, const char* path);
     void refresh();
     void set_notice(const char* text, bool warn = false);
 
+    sl_window window_{0};
     sl_texture_pack_info packs_[max_packs]{};
     uint32_t pack_count_ = 0;
-    char add_path_[SL_TEXTURE_PACK_PATH_SIZE] = {};
+    char add_path_[SL_FS_PATH_SIZE] = {};
     char notice_[notice_size] = {};
     bool notice_warn_ = false;
+    ArchiveInstallJob archive_job_;
 };
 
 // Foundational Mod Manager: lists mods under user:mods and external paths, enable/disable, load order priority,
-// add from path and rescan.
+// add from folder or archive (.zip/.7z), and rescan.
 class ModsPage {
   public:
     static constexpr size_t notice_size = 160;
     static constexpr uint32_t max_mods = 64;
 
+    void set_window(sl_window window) { window_ = window; }
     void write(Markup& markup, bool opened);
     bool act(const char* act, const char* value);
     void field(const char* name, const char* text);
     bool take_notice(char (&out)[notice_size], bool& warn);
+    sl_result add_folder(const char* path);
+    sl_result add_archive(const char* path);
+    void poll_archive();
 
   private:
+    static void on_folder_picked(void* user, sl_file_dialog_status status, const char* path);
+    static void on_archive_picked(void* user, sl_file_dialog_status status, const char* path);
     void refresh(bool rescan);
     void set_notice(const char* text, bool warn = false);
 
+    sl_window window_{0};
     sl_mod_info mods_[max_mods]{};
     uint32_t mod_count_ = 0;
-    char add_path_[SL_MOD_TEXT_SIZE] = {};
+    char add_path_[SL_FS_PATH_SIZE] = {};
     char notice_[notice_size] = {};
     bool notice_warn_ = false;
+    ArchiveInstallJob archive_job_;
 };
 
 } // namespace sonar::ui

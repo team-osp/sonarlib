@@ -253,6 +253,14 @@ sl_result sl_save_import(sl_save_store store, const char* name, const void* data
     return with_store(store, [&](SaveStore& s) { return s.import(name, data, size); });
 }
 
+sl_result sl_save_list_backups(sl_save_store store, const char* name, sl_save_backups_fn fn, void* user) {
+    return with_store(store, [&](SaveStore& s) { return s.list_backups(name, fn, user); });
+}
+
+sl_result sl_save_restore_backup(sl_save_store store, const char* name, uint32_t copy) {
+    return with_store(store, [&](SaveStore& s) { return s.restore_backup(name, copy); });
+}
+
 sl_result sl_save_get_metadata(sl_save save, sl_save_metadata* out) {
     if (!out || !SL_SIZED_CHECK(sl_save_metadata, out))
         return SL_ERROR_INVALID_ARGUMENT;

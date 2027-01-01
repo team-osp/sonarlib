@@ -5,6 +5,7 @@
 #include <sonar/endian.h>
 #include <sonar/kit/card/store.h>
 #ifdef SONAR_WITH_UI
+#include <sonar/dev/window.h>
 #include <sonar/ui.h>
 #endif
 #include <sonar/os.h>
@@ -904,6 +905,89 @@ TEST_CASE("memcard UI registration attaches the card manager section to the over
         fdesc.delta_seconds = 1.0f / 60.0f;
         REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
         REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+
+        // Dropping an external .raw memory card image asks the player without altering card_a or card_b.
+        size_t raw_size = 0;
+        (void)sl_memcard_store_export_image(s.store, "card_b", nullptr, 0, &raw_size);
+        REQUIRE(raw_size > 0);
+        std::vector<uint8_t> raw(raw_size);
+        REQUIRE_EQ(sl_memcard_store_export_image(s.store, "card_b", raw.data(), raw.size(), &raw_size),
+                   SL_MEMCARD_READY);
+        const std::filesystem::path raw_path = s.tmp.path() / "card_a.raw";
+        {
+            std::FILE* fp = std::fopen(raw_path.string().c_str(), "wb");
+            REQUIRE(fp != nullptr);
+            REQUIRE_EQ(std::fwrite(raw.data(), 1, raw.size(), fp), raw.size());
+            std::fclose(fp);
+        }
+        sl_ui_event drop{};
+        drop.type = SL_UI_EVENT_DROP_FILE;
+        const std::string raw_str = raw_path.string();
+        drop.text = raw_str.c_str();
+        REQUIRE_EQ(sl_ui_handle_event(&drop), 1);
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+        // Existing card_a must still be untouched (0 files) while waiting for user choice.
+        sl_card_image_info card_a_info{};
+        REQUIRE_EQ(sl_memcard_store_info(s.store, "card_a", &card_a_info), SL_MEMCARD_READY);
+        CHECK_EQ(card_a_info.file_count, 0u);
+        // Pressing Enter accepts the primary action ("Import as New Memory Card") which picks "card_a-2", keeping
+        // card_a completely intact.
+        sl_ui_event enter{};
+        enter.type = SL_UI_EVENT_KEY;
+        enter.code = SL_INPUT_KEY_RETURN;
+        enter.down = 1;
+        REQUIRE_EQ(sl_ui_handle_event(&enter), 1);
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+        REQUIRE_EQ(sl_memcard_store_info(s.store, "card_a", &card_a_info), SL_MEMCARD_READY);
+        CHECK_EQ(card_a_info.file_count, 0u);
+        sl_card_image_info imported_info{};
+        REQUIRE_EQ(sl_memcard_store_info(s.store, "card_a-2", &imported_info), SL_MEMCARD_READY);
+        CHECK_EQ(imported_info.file_count, 1u);
+
+        // Dropping a Dolphin GCI folder imports all valid .gci files into a new card while skipping .deleted files.
+        const std::filesystem::path gci_dir = s.tmp.path() / "Card A";
+        std::filesystem::create_directories(gci_dir);
+        auto make_game_gci = [](const char game_code[4], const char maker_code[2], const char* fname, uint8_t fill) {
+            std::vector<uint8_t> out = make_gci(fname, 1, fill);
+            std::memcpy(out.data(), game_code, 4);
+            std::memcpy(out.data() + 4, maker_code, 2);
+            return out;
+        };
+        const std::vector<uint8_t> sys_gci = make_game_gci("G001", "AA", "SYS_SAVE", 0x11);
+        const std::vector<uint8_t> chr_gci = make_game_gci("G001", "AA", "CHAR_SAVE", 0x22);
+        const std::vector<uint8_t> other_gci = make_game_gci("G002", "BB", "OTHER_SAVE", 0x33);
+        auto write_bin = [](const std::filesystem::path& p, const std::vector<uint8_t>& data) {
+            std::FILE* fp = std::fopen(p.string().c_str(), "wb");
+            REQUIRE(fp != nullptr);
+            REQUIRE_EQ(std::fwrite(data.data(), 1, data.size(), fp), data.size());
+            std::fclose(fp);
+        };
+        write_bin(gci_dir / "AA-G001-SYS_SAVE.gci", sys_gci);
+        write_bin(gci_dir / "AA-G001-CHAR_SAVE.gci", chr_gci);
+        write_bin(gci_dir / "BB-G002-OTHER_SAVE.gci", other_gci);
+        write_bin(gci_dir / "BB-G002-old.gci.deleted", other_gci);
+
+        const std::string gci_dir_str = gci_dir.string();
+        drop.text = gci_dir_str.c_str();
+        REQUIRE_EQ(sl_ui_handle_event(&drop), 1);
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+        REQUIRE_EQ(sl_ui_handle_event(&enter), 1);
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+        sl_card_image_info folder_info{};
+        REQUIRE_EQ(sl_memcard_store_info(s.store, "card_a-3", &folder_info), SL_MEMCARD_READY);
+        CHECK_EQ(folder_info.file_count, 3u);
+
+        // Dropping a single CHAR_SAVE.gci automatically groups its sibling G001AA save(s) in the same folder
+        // into one new card (2 files: SYS_SAVE + CHAR_SAVE), excluding unrelated G002 saves.
+        const std::string chr_drop_str = (gci_dir / "AA-G001-CHAR_SAVE.gci").string();
+        drop.text = chr_drop_str.c_str();
+        REQUIRE_EQ(sl_ui_handle_event(&drop), 1);
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+        REQUIRE_EQ(sl_ui_handle_event(&enter), 1);
+        REQUIRE_EQ(sl_ui_frame(&fdesc), SL_OK);
+        sl_card_image_info set_info{};
+        REQUIRE_EQ(sl_memcard_store_info(s.store, "g001_card_a", &set_info), SL_MEMCARD_READY);
+        CHECK_EQ(set_info.file_count, 2u);
 
         sl_memcard_ui_unregister();
         sl_ui_shutdown();

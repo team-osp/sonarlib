@@ -1775,7 +1775,7 @@ TEST_CASE("fixed_sink: texture_caps mirrors driver hardware constraints") {
         REQUIRE(sink != nullptr);
         const sl_render_texture_caps caps = sink->texture_caps();
         CHECK_EQ(caps.max_texture_texels, 0u);
-        CHECK_EQ(caps.cache_frames_kept, 30u);
+        CHECK_EQ(caps.cache_frames_kept, 1800u);
         CHECK_EQ(caps.prefer_16bit, 0u);
         CHECK_EQ(caps.supports_bc1, 0u);
         CHECK_EQ(caps.supports_mipmaps, 1u);

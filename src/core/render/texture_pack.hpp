@@ -33,7 +33,7 @@ inline uint32_t texture_pack_entry_generation(uint64_t entry) { return static_ca
 class TexturePacks {
   public:
     static constexpr uint64_t cache_bytes = uint64_t{256} << 20; // loaded replacements kept
-    static constexpr uint64_t frame_bytes = uint64_t{8} << 20;   // delivered at one submit, past the first
+    static constexpr uint64_t frame_bytes = uint64_t{4} << 20;   // delivered at one submit, past the first
     static constexpr uint32_t max_side = 16384;                  // the largest texture a device must take
     static constexpr uint32_t max_files = (1u << 24) - 2;        // an index's files
 

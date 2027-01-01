@@ -190,12 +190,15 @@ bool same_vertices(const sl_mesh_desc& a, const sl_mesh_desc& b) {
 }
 
 // The x and y of a frame mesh's attribute, its positions or its texture coordinates 0, in a format read so: floats, or
-// snorm16 as the GPU reads them.
+// snorm16 as the GPU reads them. When perspective is non-null (a 3D position attribute drawn through a perspective
+// projection), read() projects into NDC (x/w, y/w) so screen-space comparisons stay invariant to camera FOV and draw
+// depth changes.
 struct Planar {
     const uint8_t* first = nullptr; // the first vertex's
     uint32_t stride = 0;
     uint32_t size = 0; // bytes of a vertex's
     bool snorm = false;
+    const sl_mat44* perspective = nullptr;
 
     void read(uint32_t i, float xy[2]) const {
         const uint8_t* v = first + size_t{i} * stride;
@@ -204,6 +207,18 @@ struct Planar {
             std::memcpy(s, v, sizeof s);
             xy[0] = std::max(static_cast<float>(s[0]) / 32767.0f, -1.0f);
             xy[1] = std::max(static_cast<float>(s[1]) / 32767.0f, -1.0f);
+        } else if (perspective) {
+            float p[3];
+            std::memcpy(p, v, sizeof p);
+            const sl_mat44& m = *perspective;
+            const float w = m.m[3][0] * p[0] + m.m[3][1] * p[1] + m.m[3][2] * p[2] + m.m[3][3];
+            if (std::fabs(w) > 1e-6f) {
+                xy[0] = (m.m[0][0] * p[0] + m.m[0][1] * p[1] + m.m[0][2] * p[2] + m.m[0][3]) / w;
+                xy[1] = (m.m[1][0] * p[0] + m.m[1][1] * p[1] + m.m[1][2] * p[2] + m.m[1][3]) / w;
+            } else {
+                xy[0] = p[0];
+                xy[1] = p[1];
+            }
         } else {
             std::memcpy(xy, v, sizeof(float) * 2);
         }
@@ -224,7 +239,7 @@ struct Planar {
 };
 
 // A frame mesh's attribute of one meaning, read as Planar: false where it has none or one in no format Planar reads.
-bool planar(const sl_mesh_desc& m, uint32_t semantic, Planar& out) {
+bool planar(const sl_mesh_desc& m, uint32_t semantic, Planar& out, const sl_mat44* proj = nullptr) {
     const sl_vertex_attribute* attribute = nullptr;
     for (uint32_t a = 0; a < m.attribute_count && !attribute; ++a)
         if (raw(m.attributes[a].semantic) == semantic)
@@ -238,6 +253,10 @@ bool planar(const sl_mesh_desc& m, uint32_t semantic, Planar& out) {
     out.first = static_cast<const uint8_t*>(m.vertices) + attribute->offset;
     out.stride = m.vertex_stride;
     out.size = vertex_format_size(format);
+    out.perspective =
+        (!out.snorm && proj && !orthographic(*proj) && (format == SL_VERTEX_FLOAT3 || format == SL_VERTEX_FLOAT4))
+            ? proj
+            : nullptr;
     return true;
 }
 
@@ -314,13 +333,14 @@ constexpr uint32_t max_regroups = 32;
 // previous places, so grows out of the seam rather than show at its full size beside them; its texture coordinates are
 // its own, as are the vertices of any other. Returns how many paired; 0 where either mesh draws other than triangles
 // or lines without indices, or more than max_regroup of them.
-uint32_t regroup(const sl_mesh_desc& prev, const sl_mesh_desc& cur, uint8_t* out, bool fill_seams) {
+uint32_t regroup(const sl_mesh_desc& prev, const sl_mesh_desc& cur, uint8_t* out, bool fill_seams,
+                 const sl_mat44* prev_proj = nullptr, const sl_mat44* cur_proj = nullptr) {
     std::memcpy(out, cur.vertices, size_t{cur.vertex_stride} * cur.vertex_count);
     const uint32_t n = primitive_vertices(cur);
     Planar p, c, pu, cu;
     if (!n || primitive_vertices(prev) != n || prev.vertex_count / n > max_regroup ||
-        cur.vertex_count / n > max_regroup || !planar(prev, SL_VERTEX_POSITION, p) ||
-        !planar(cur, SL_VERTEX_POSITION, c))
+        cur.vertex_count / n > max_regroup || !planar(prev, SL_VERTEX_POSITION, p, prev_proj) ||
+        !planar(cur, SL_VERTEX_POSITION, c, cur_proj))
         return 0;
     const bool textured = planar(prev, SL_VERTEX_TEXCOORD, pu) && planar(cur, SL_VERTEX_TEXCOORD, cu);
     const uint32_t prev_count = prev.vertex_count / n, cur_count = cur.vertex_count / n;
@@ -410,10 +430,11 @@ uint32_t regroup(const sl_mesh_desc& prev, const sl_mesh_desc& cur, uint8_t* out
 
 // Whether a marked 2D frame mesh of the previous frame blends into one of the current frame of the same vertex
 // count: their boxes near (near_boxes()) and each of their primitives at a crop of its texture (cropped()).
-bool blends_in_place(const sl_mesh_desc& prev, const sl_mesh_desc& cur) {
+bool blends_in_place(const sl_mesh_desc& prev, const sl_mesh_desc& cur, const sl_mat44* prev_proj = nullptr,
+                     const sl_mat44* cur_proj = nullptr) {
     const uint32_t n = primitive_vertices(cur);
     Planar p, c;
-    if (!n || !planar(prev, SL_VERTEX_POSITION, p) || !planar(cur, SL_VERTEX_POSITION, c))
+    if (!n || !planar(prev, SL_VERTEX_POSITION, p, prev_proj) || !planar(cur, SL_VERTEX_POSITION, c, cur_proj))
         return false;
     float a[4], b[4];
     p.box(0, prev.vertex_count, a);
@@ -430,9 +451,10 @@ bool blends_in_place(const sl_mesh_desc& prev, const sl_mesh_desc& cur) {
 }
 
 // Whether two marked 2D frame meshes' boxes lie near (near_boxes()).
-bool near_meshes(const sl_mesh_desc& prev, const sl_mesh_desc& cur) {
+bool near_meshes(const sl_mesh_desc& prev, const sl_mesh_desc& cur, const sl_mat44* prev_proj = nullptr,
+                 const sl_mat44* cur_proj = nullptr) {
     Planar p, c;
-    if (!planar(prev, SL_VERTEX_POSITION, p) || !planar(cur, SL_VERTEX_POSITION, c))
+    if (!planar(prev, SL_VERTEX_POSITION, p, prev_proj) || !planar(cur, SL_VERTEX_POSITION, c, cur_proj))
         return false;
     float a[4], b[4];
     p.box(0, prev.vertex_count, a);
@@ -646,19 +668,23 @@ void Renderer::pair_by_place(const Frame& prev, const Frame& cur) {
         for (uint32_t from = q; k < cur_count && placed_[k].family == family; ++k) {
             const uint32_t c = placed_[k].mesh;
             const sl_mesh_desc& m = cur.mesh_descs[c];
+            const sl_mat44* cur_proj = &cur.views[cur.draws[place_draws_[c]].view.id - 1].camera.projection;
             for (uint32_t r = from; r < end; ++r) {
-                const sl_mesh_desc& a = prev.mesh_descs[prev_placed_[r].mesh];
+                const uint32_t pm = prev_placed_[r].mesh;
+                const sl_mesh_desc& a = prev.mesh_descs[pm];
+                const sl_mat44* prev_proj =
+                    &prev.views[prev.draws[prev_place_draws_[pm]].view.id - 1].camera.projection;
                 bool pairs = false;
                 if (a.vertex_count == m.vertex_count) {
-                    pairs = blends_in_place(a, m);
-                } else if (regroups < max_regroups && near_meshes(a, m)) {
+                    pairs = blends_in_place(a, m, prev_proj, cur_proj);
+                } else if (regroups < max_regroups && near_meshes(a, m, prev_proj, cur_proj)) {
                     if (previous_made_.empty() && !previous_made_.resize(caps_.frame_mesh_bytes))
                         break;
                     uint8_t* out =
                         previous_made_.data() + (static_cast<const uint8_t*>(m.vertices) - cur.mesh_data.data());
                     ++regroups;
                     const bool fill_seams = (cur.draws[place_draws_[c]].desc.flags & SL_DRAW_TEXT) == 0;
-                    pairs = regroup(a, m, out, fill_seams) != 0;
+                    pairs = regroup(a, m, out, fill_seams, prev_proj, cur_proj) != 0;
                 }
                 if (pairs) {
                     mesh_match_[c] = prev_placed_[r].mesh;
@@ -803,6 +829,32 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
                 view_match_[v] = u;
     }
 
+    // Without smooth motion, marked 2D frame meshes render unblended at their current vertices. If a SL_VIEW_2D view
+    // drawing only transformless marked 2D meshes changed projection (e.g. a perspective HUD whose scene FOV zoomed),
+    // blending its projection against unblended current vertices would bounce the HUD every tick: snap the view too.
+    if (prev && !smooth_motion_) {
+        for (uint32_t v = 0; v < cur.view_count; ++v) {
+            const uint32_t u = view_match_[v];
+            if (u == none || !(cur.views[v].flags & SL_VIEW_2D) ||
+                std::memcmp(&prev->views[u].camera.projection, &cur.views[v].camera.projection, sizeof(sl_mat44)) == 0)
+                continue;
+            bool has_smooth_2d = false;
+            bool has_xform_draw = false;
+            for (uint32_t d = 0; d < cur.draw_count; ++d) {
+                if (cur.draws[d].view.id != v + 1)
+                    continue;
+                if (cur.draws[d].desc.xform_count != 0) {
+                    has_xform_draw = true;
+                    break;
+                }
+                if (cur.draws[d].desc.flags & SL_DRAW_SMOOTH_2D)
+                    has_smooth_2d = true;
+            }
+            if (has_smooth_2d && !has_xform_draw)
+                view_match_[v] = none;
+        }
+    }
+
     // Frame meshes match by id as transforms do, when their vertices line up, and snap with what their draws' views
     // cut. Those a kit marks SL_DRAW_SMOOTH_2D match only while smooth motion is on; off, each shows as recorded.
     for (uint32_t i = 0; i < cur.mesh_count; ++i) {
@@ -812,6 +864,18 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             mesh_cause_[i] = SL_SNAP_GAP;
     }
     if (prev) {
+        if (smooth_motion_) {
+            const auto first_draw_view = [](const Frame& f, Vector<uint32_t>& out) {
+                std::fill_n(out.data(), f.mesh_count, none);
+                for (uint32_t d = 0; d < f.draw_count; ++d) {
+                    const uint32_t id = f.draws[d].desc.mesh.id;
+                    if (is_frame_mesh(id) && id <= f.mesh_count && out[id - 1] == none)
+                        out[id - 1] = f.draws[d].view.id - 1;
+                }
+            };
+            first_draw_view(cur, place_draws_);
+            first_draw_view(*prev, prev_place_draws_);
+        }
         uint32_t j = 0;
         for (uint32_t k = 0; k < cur.mesh_sorted_count; ++k) {
             const IdIndex& c = cur.mesh_sorted[k];
@@ -820,12 +884,21 @@ void Renderer::match(const Frame* prev, const Frame& cur) {
             if (mesh_cause_[c.index] != SL_SNAP_NONE || j == prev->mesh_sorted_count ||
                 prev->mesh_sorted[j].id != c.id || (cur.mesh_smooth[c.index] && !smooth_motion_))
                 continue;
-            if (j + 1 < prev->mesh_sorted_count && prev->mesh_sorted[j + 1].id == c.id)
+            if (j + 1 < prev->mesh_sorted_count && prev->mesh_sorted[j + 1].id == c.id) {
                 mesh_cause_[c.index] = SL_SNAP_DUPLICATE;
-            else if (same_vertices(prev->mesh_descs[prev->mesh_sorted[j].index], cur.mesh_descs[c.index]) &&
-                     (!cur.mesh_smooth[c.index] ||
-                      near_meshes(prev->mesh_descs[prev->mesh_sorted[j].index], cur.mesh_descs[c.index])))
-                mesh_match_[c.index] = prev->mesh_sorted[j].index;
+            } else {
+                const uint32_t p = prev->mesh_sorted[j].index;
+                const sl_mat44* prev_proj = cur.mesh_smooth[c.index] && prev_place_draws_[p] != none
+                                                ? &prev->views[prev_place_draws_[p]].camera.projection
+                                                : nullptr;
+                const sl_mat44* cur_proj = cur.mesh_smooth[c.index] && place_draws_[c.index] != none
+                                               ? &cur.views[place_draws_[c.index]].camera.projection
+                                               : nullptr;
+                if (same_vertices(prev->mesh_descs[p], cur.mesh_descs[c.index]) &&
+                    (!cur.mesh_smooth[c.index] ||
+                     near_meshes(prev->mesh_descs[p], cur.mesh_descs[c.index], prev_proj, cur_proj)))
+                    mesh_match_[c.index] = p;
+            }
         }
         if (smooth_motion_)
             pair_by_place(*prev, cur);

@@ -444,6 +444,8 @@ sl_memcard_open
 sl_memcard_open_slot
 sl_memcard_probe
 sl_memcard_read
+sl_memcard_reload
+sl_memcard_reload_card
 sl_memcard_rename
 sl_memcard_result_string
 sl_memcard_set_entry
@@ -468,6 +470,8 @@ sl_memcard_store_remove_file
 sl_memcard_store_valid_name
 sl_memcard_trim_cache
 sl_memcard_ui_register
+sl_memcard_ui_set_gci_serial_callback
+sl_memcard_ui_set_reset_callback
 sl_memcard_ui_unregister
 sl_memcard_unmount
 sl_memcard_write
@@ -706,9 +710,11 @@ sl_save_find_section
 sl_save_get_metadata
 sl_save_import
 sl_save_list
+sl_save_list_backups
 sl_save_load
 sl_save_release
 sl_save_remove
+sl_save_restore_backup
 sl_save_section_at
 sl_save_section_count
 sl_save_store_close
@@ -782,6 +788,7 @@ sl_tick_wait
 sl_time_now_ns
 sl_time_sleep_ns
 sl_time_sleep_until_ns
+sl_ui_add_drop_handler
 sl_ui_add_font
 sl_ui_add_markup_page
 sl_ui_add_page
@@ -796,12 +803,14 @@ sl_ui_is_initialized
 sl_ui_is_visible
 sl_ui_notify
 sl_ui_open
+sl_ui_remove_drop_handler
 sl_ui_remove_page
 sl_ui_remove_page_section
 sl_ui_select_page
 sl_ui_set_clipboard
 sl_ui_set_hud
 sl_ui_set_page_hidden
+sl_ui_set_save_change_callback
 sl_ui_set_save_store
 sl_ui_set_setting_rule
 sl_ui_set_stylesheet
@@ -866,8 +875,10 @@ sl_window_destroy
 sl_window_frame_begin
 sl_window_frame_records
 sl_window_get_info
+sl_window_has_file_dialog
 sl_window_init
 sl_window_is_initialized
+sl_window_open_file_dialog
 sl_window_present
 sl_window_pump
 sl_window_quit_requested
@@ -875,8 +886,11 @@ sl_window_set_icon
 sl_window_set_input_hook
 sl_window_set_mode
 sl_window_set_pacing
+sl_window_set_pointer_hook
 sl_window_set_position
+sl_window_set_relative_mouse
 sl_window_set_size
+sl_window_set_wheel_hook
 sl_window_settings_bind
 sl_window_shutdown
 sl_window_toggle_fullscreen

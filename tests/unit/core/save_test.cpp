@@ -662,3 +662,71 @@ TEST_CASE("a write desc of the size before its flags is read without them") {
     CHECK_EQ(sl_save_write(store, &desc), SL_OK);
     sl_save_store_close(store);
 }
+
+TEST_CASE("sl_save_list_backups and sl_save_restore_backup list and reversibly restore backups") {
+    sl_save_store_desc store_desc{};
+    store_desc.flags = SL_SAVE_STORE_MEMORY;
+    store_desc.backups = 4;
+    sl_save_store store{};
+    REQUIRE_EQ(sl_save_store_open(&store_desc, &store), SL_OK);
+
+    const auto write_ver = [&](uint32_t ver, int64_t ts) {
+        sl_save_metadata meta{};
+        meta.saved_at_unix_ms = ts;
+        meta.play_time_ms = ver * 1000u;
+        const sl_save_section section{"game", 1, &ver, sizeof ver};
+        sl_save_write_desc desc{};
+        desc.name = "slot";
+        desc.metadata = &meta;
+        desc.sections = &section;
+        desc.section_count = 1;
+        REQUIRE_EQ(sl_save_write(store, &desc), SL_OK);
+    };
+    const auto read_ver = [&]() -> uint32_t {
+        sl_save save{};
+        REQUIRE_EQ(sl_save_load(store, "slot", &save, nullptr), SL_OK);
+        sl_save_section sec{};
+        REQUIRE_EQ(sl_save_find_section(save, "game", &sec), SL_OK);
+        REQUIRE_EQ(sec.size, sizeof(uint32_t));
+        uint32_t val = 0;
+        std::memcpy(&val, sec.data, sizeof val);
+        sl_save_release(save);
+        return val;
+    };
+
+    write_ver(10, 10000);
+    write_ver(20, 20000);
+    write_ver(30, 30000);
+    CHECK_EQ(read_ver(), 30u);
+
+    std::vector<sl_save_backup_info> backups;
+    REQUIRE_EQ(sl_save_list_backups(
+                   store, "slot",
+                   [](void* user, const sl_save_backup_info* info) -> int {
+                       static_cast<std::vector<sl_save_backup_info>*>(user)->push_back(*info);
+                       return 0;
+                   },
+                   &backups),
+               SL_OK);
+    REQUIRE_EQ(backups.size(), 2u);
+    CHECK_EQ(backups[0].copy, 1u);
+    CHECK_EQ(backups[0].valid, 1u);
+    CHECK_EQ(backups[0].saved_at_unix_ms, 20000);
+    CHECK_EQ(backups[1].copy, 2u);
+    CHECK_EQ(backups[1].valid, 1u);
+    CHECK_EQ(backups[1].saved_at_unix_ms, 10000);
+
+    // Restore backup #2 (ver 10): active becomes 10, previous active (30) rotates into backup #1.
+    REQUIRE_EQ(sl_save_restore_backup(store, "slot", 2), SL_OK);
+    CHECK_EQ(read_ver(), 10u);
+
+    // Restoring backup #1 undoes the restore cleanly, bringing back ver 30.
+    REQUIRE_EQ(sl_save_restore_backup(store, "slot", 1), SL_OK);
+    CHECK_EQ(read_ver(), 30u);
+
+    // Invalid copy numbers and missing backups are refused cleanly.
+    CHECK_EQ(sl_save_restore_backup(store, "slot", 0), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_save_restore_backup(store, "slot", SL_SAVE_MAX_BACKUPS + 1), SL_ERROR_INVALID_ARGUMENT);
+    CHECK_EQ(sl_save_restore_backup(store, "slot", 10), SL_ERROR_NOT_FOUND);
+    sl_save_store_close(store);
+}

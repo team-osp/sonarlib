@@ -4710,6 +4710,74 @@ TEST_CASE("with smooth motion, a marked 2D frame mesh whose id changed pairs by 
     }
 }
 
+TEST_CASE("perspective 2D HUD views stay invariant across FOV and draw-depth shifts") {
+    Library lib;
+    REQUIRE_EQ(lib.started(), SL_OK);
+    const sl_material material = make_material();
+    const sl_vertex_attribute attrs[] = {{SL_VERTEX_POSITION, SL_VERTEX_FLOAT3, 0},
+                                         {SL_VERTEX_TEXCOORD, SL_VERTEX_FLOAT2, 12}};
+    struct PerspVert {
+        float x, y, z, u, v;
+    };
+    auto make_persp_view = [](float p00, float p11) {
+        sl_view_desc vd = perspective_view_desc();
+        vd.id = SL_ID(91, 0);
+        vd.flags = SL_VIEW_2D;
+        vd.camera.projection.m[0][0] = p00;
+        vd.camera.projection.m[1][1] = p11;
+        return vd;
+    };
+    // Small corner HUD quad at NDC [-0.90, -0.88] x [0.80, 0.82], scaled into eye space by depth -z and 1/proj.
+    auto make_quad = [](float p00, float p11, float z) {
+        const float w = -z;
+        const float x0 = -0.90f * w / p00, x1 = -0.88f * w / p00;
+        const float y0 = 0.80f * w / p11, y1 = 0.82f * w / p11;
+        return std::vector<PerspVert>{
+            {x0, y0, z, 0, 0}, {x1, y0, z, 1, 0}, {x1, y1, z, 1, 1},
+            {x0, y0, z, 0, 0}, {x1, y1, z, 1, 1}, {x0, y1, z, 0, 1},
+        };
+    };
+    auto record = [&](float p00, float p11, float z) {
+        sl_frame* f = sl_frame_begin();
+        REQUIRE(f);
+        const sl_view_desc vd = make_persp_view(p00, p11);
+        const sl_view view = sl_frame_view(f, &vd);
+        const std::vector<PerspVert> verts = make_quad(p00, p11, z);
+        sl_mesh_desc md{};
+        md.vertex_count = static_cast<uint32_t>(verts.size());
+        md.vertex_stride = sizeof(PerspVert);
+        md.attributes = attrs;
+        md.attribute_count = 2;
+        md.vertices = verts.data();
+        sl_draw_desc d = draw_desc(sl_frame_mesh(f, SL_ID(92, 0), &md), material, nullptr, 0);
+        d.flags = SL_DRAW_SMOOTH_2D;
+        CHECK_EQ(sl_frame_draw(f, view, &d), SL_OK);
+        CHECK_EQ(sl_frame_submit(f), SL_OK);
+    };
+
+    sl_resolved_frame r;
+    // With smooth motion on, a small corner HUD quad still matches across both an FOV change and a draw_depth shift
+    // because its projected NDC box did not move.
+    REQUIRE_EQ(sl_render_set_smooth_motion(1), SL_OK);
+    record(1.1f, 1.3f, -1.9f);
+    record(1.7f, 2.0f, -2.5f);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.frame_mesh_count, 1u);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_NONE});
+    CHECK(r.previous_frame_meshes[0].vertices != nullptr);
+
+    // With smooth motion off, SL_DRAW_SMOOTH_2D meshes render at current vertices, so a SL_VIEW_2D view whose
+    // projection changed snaps to the current projection instead of bouncing unblended vertices against the old FOV.
+    REQUIRE_EQ(sl_render_set_smooth_motion(0), SL_OK);
+    record(1.1f, 1.3f, -1.9f);
+    record(1.7f, 2.0f, -2.2f);
+    REQUIRE_EQ(sl_render_present_resolved(0.5f, &r), SL_OK);
+    REQUIRE_EQ(r.view_count, 1u);
+    CHECK_EQ(r.frame_mesh_snaps[0], uint8_t{SL_SNAP_UNMATCHED});
+    CHECK_NEAR(r.views[0].camera.projection.m[0][0], 1.7f, 1e-6f);
+    CHECK_NEAR(r.views[0].camera.projection.m[1][1], 2.0f, 1e-6f);
+}
+
 // A particle at x, with its id.
 sl_particle particle(uint64_t id, float x) {
     sl_particle p{};

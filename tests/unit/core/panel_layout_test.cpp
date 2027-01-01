@@ -365,3 +365,23 @@ TEST_CASE("panel layout: custom group_gap and avoid_margin override defaults") {
     CHECK_EQ(tight_places[0].width, 80.0f);
     CHECK_EQ(tight_places[1].width, 80.0f);
 }
+
+TEST_CASE("panel layout: at UI scale 100 a non-overlapping dialog does not merge across HUD blocks") {
+    const Layout layout;
+    // PSO Rico / NPC quest message (88, 120, 384x80) sits 7 px below TWindowStatus (28, 37, 228x76) and 3 px above
+    // TWindowMessageInfomation (373, 203, 255x120), without overlapping either. Neither HUD window nor the centered
+    // dialog should merge across the HUD/menu boundary, while an overlapping main menu still joins TWindowStatus.
+    const std::vector<sl_panel> dialog = {
+        window(28, 37, 228, 76, SL_PANEL_SHOWN),    // status HUD, top-left
+        window(88, 120, 384, 80, SL_PANEL_MENU),    // quest message dialog, center
+        window(373, 203, 255, 120, SL_PANEL_SHOWN), // info HUD, right
+    };
+    for (const uint32_t columns : displays) {
+        const std::vector<sl_panel_place> places = run(layout.layout, columns, 100, dialog);
+        CHECK_EQ(places[0].anchor, static_cast<uint32_t>(SL_ANCHOR_LEFT | SL_ANCHOR_TOP));
+        CHECK_EQ(places[1].anchor, static_cast<uint32_t>(SL_ANCHOR_CENTER));
+        CHECK_EQ(places[2].anchor, static_cast<uint32_t>(SL_ANCHOR_RIGHT));
+        CHECK(!same(places[0], places[1]));
+        CHECK(!same(places[1], places[2]));
+    }
+}

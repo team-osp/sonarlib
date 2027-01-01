@@ -24,6 +24,11 @@ if(@SONAR_PACKAGE_FFMPEG@)
     pkg_check_modules(SONAR_FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libswscale libavutil)
 endif()
 
+# The libarchive that core optionally linked in a static build.
+if(@SONAR_PACKAGE_LIBARCHIVE@)
+    find_dependency(LibArchive)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/sonarlibTargets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/SonarKit.cmake")
 

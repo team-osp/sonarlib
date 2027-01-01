@@ -487,6 +487,120 @@ TEST_CASE("gl: compute pipeline dispatch and hardware GPU timer queries") {
     close_gl(device);
 }
 
+TEST_CASE("gl: FBO cache restores draw and read buffers after depth-only and blit reuse") {
+    gpu::Device* device = open_gl();
+    constexpr uint32_t layers = 136;
+    gpu::TextureDesc depth_desc{};
+    depth_desc.type = gpu::TextureType::tex2d_array;
+    depth_desc.format = gpu::Format::d32_float;
+    depth_desc.usage = gpu::texture_depth_target;
+    depth_desc.width = 4;
+    depth_desc.height = 4;
+    depth_desc.depth_or_layers = layers;
+    depth_desc.mip_levels = 1;
+    depth_desc.samples = 1;
+    gpu::Texture* depth_arr = device->create_texture(depth_desc);
+    REQUIRE(depth_arr != nullptr);
+
+    gpu::Texture* target = make_tex(*device, gpu::texture_color_target | gpu::texture_sampler, 4, 4);
+    gpu::Texture* red = make_tex(*device, gpu::texture_color_target | gpu::texture_sampler, 4, 4);
+    gpu::Texture* sink = make_tex(*device, gpu::texture_color_target | gpu::texture_sampler, 4, 4);
+
+    const auto clear_tex = [&](gpu::CommandBuffer* cmd, gpu::Texture* tex, gpu::Color c) {
+        gpu::RenderPassDesc rp{};
+        rp.color_count = 1;
+        rp.color[0] = {tex, 0, 0, gpu::LoadOp::clear, gpu::StoreOp::store, c, nullptr, false, false};
+        gpu::RenderPass* pass = device->begin_render_pass(cmd, rp);
+        REQUIRE(pass != nullptr);
+        device->end_render_pass(pass);
+    };
+    const auto fill_cache_with_depth_only = [&](gpu::CommandBuffer* cmd) {
+        for (uint32_t l = 0; l < layers; ++l) {
+            gpu::RenderPassDesc rp{};
+            rp.color_count = 0;
+            rp.depth = {depth_arr,
+                        gpu::LoadOp::clear,
+                        gpu::StoreOp::store,
+                        gpu::LoadOp::dont_care,
+                        gpu::StoreOp::dont_care,
+                        1.0f,
+                        0,
+                        false,
+                        l};
+            gpu::RenderPass* pass = device->begin_render_pass(cmd, rp);
+            REQUIRE(pass != nullptr);
+            device->end_render_pass(pass);
+        }
+    };
+    const auto blit_full = [&](gpu::CommandBuffer* cmd, gpu::Texture* src, gpu::Texture* dst) {
+        gpu::BlitDesc b{};
+        b.source = {src, 0, 0, 0, 0, 0, 4, 4, 1};
+        b.destination = {dst, 0, 0, 0, 0, 0, 4, 4, 1};
+        b.filter = gpu::Filter::nearest;
+        b.load = gpu::LoadOp::dont_care;
+        CHECK(device->blit(cmd, b));
+    };
+
+    // Case 1: target is read via GL_READ_FRAMEBUFFER by evicting a depth-only (GL_DRAW_BUFFER0=GL_NONE) FBO,
+    // then written via GL_DRAW_FRAMEBUFFER blit. target must receive red instead of keeping stale green.
+    {
+        gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+        clear_tex(cmd, target, {0.0f, 1.0f, 0.0f, 1.0f});
+        clear_tex(cmd, red, {1.0f, 0.0f, 0.0f, 1.0f});
+        fill_cache_with_depth_only(cmd);
+        blit_full(cmd, target, sink);
+        blit_full(cmd, red, target);
+        finish(*device, cmd);
+
+        uint8_t px[4 * 4 * 4] = {};
+        REQUIRE_EQ(gpu::read_texture(*device, {target, 0, 0, 0, 0, 0, 4, 4, 1}, px, 0), SL_OK);
+        CHECK_EQ(px[0], 255);
+        CHECK_EQ(px[1], 0);
+        CHECK_EQ(px[2], 0);
+        CHECK_EQ(px[3], 255);
+    }
+
+    // Case 2: same eviction path followed by a color render pass clear (bind_cached_fbo cache hit).
+    {
+        gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+        fill_cache_with_depth_only(cmd);
+        blit_full(cmd, target, sink);
+        clear_tex(cmd, target, {0.0f, 0.0f, 1.0f, 1.0f});
+        finish(*device, cmd);
+
+        uint8_t px[4 * 4 * 4] = {};
+        REQUIRE_EQ(gpu::read_texture(*device, {target, 0, 0, 0, 0, 0, 4, 4, 1}, px, 0), SL_OK);
+        CHECK_EQ(px[0], 0);
+        CHECK_EQ(px[1], 0);
+        CHECK_EQ(px[2], 255);
+        CHECK_EQ(px[3], 255);
+    }
+
+    // Case 3: target is cached via GL_DRAW_FRAMEBUFFER first after depth-only eviction, then read via
+    // GL_READ_FRAMEBUFFER blit. sink must receive red instead of keeping stale green.
+    {
+        gpu::CommandBuffer* cmd = device->acquire_command_buffer();
+        clear_tex(cmd, sink, {0.0f, 1.0f, 0.0f, 1.0f});
+        fill_cache_with_depth_only(cmd);
+        blit_full(cmd, red, target);
+        blit_full(cmd, target, sink);
+        finish(*device, cmd);
+
+        uint8_t px[4 * 4 * 4] = {};
+        REQUIRE_EQ(gpu::read_texture(*device, {sink, 0, 0, 0, 0, 0, 4, 4, 1}, px, 0), SL_OK);
+        CHECK_EQ(px[0], 255);
+        CHECK_EQ(px[1], 0);
+        CHECK_EQ(px[2], 0);
+        CHECK_EQ(px[3], 255);
+    }
+
+    device->release(sink);
+    device->release(red);
+    device->release(target);
+    device->release(depth_arr);
+    close_gl(device);
+}
+
 TEST_CASE("gl: Backend::any falls back to OpenGL when the primary driver is unavailable") {
     gpu::DeviceDesc desc{};
     desc.backend = gpu::Backend::any;

@@ -15,6 +15,7 @@ add_library(sonar_core STATIC
     dump/symbols.cpp
     dump/symbols_elf.cpp
     dump/writer.cpp
+    fs/archive.cpp
     fs/file_system.cpp
     fs/fs_api.cpp
     fs/host_io.cpp
@@ -114,6 +115,19 @@ endif()
 if(SONAR_WITH_BASISU)
     target_link_libraries(sonar_core PRIVATE sonar_basisu)
     target_compile_definitions(sonar_core PRIVATE SONAR_WITH_BASISU=1)
+endif()
+if(SONAR_TARGET_CONSOLE STREQUAL "none")
+    find_package(LibArchive QUIET)
+    if(LibArchive_FOUND)
+        set(SONAR_CORE_LIBARCHIVE_FOUND TRUE CACHE INTERNAL "Whether sonar_core links LibArchive")
+        target_link_libraries(sonar_core PRIVATE LibArchive::LibArchive)
+        target_compile_definitions(sonar_core PRIVATE SONAR_WITH_LIBARCHIVE=1)
+        message(STATUS "sonarlib: libarchive found (in-process .zip/.7z/.tar archive extraction)")
+    else()
+        set(SONAR_CORE_LIBARCHIVE_FOUND FALSE CACHE INTERNAL "Whether sonar_core links LibArchive")
+    endif()
+else()
+    set(SONAR_CORE_LIBARCHIVE_FOUND FALSE CACHE INTERNAL "Whether sonar_core links LibArchive")
 endif()
 # The GPU sink draws with the built-in shaders; without them it is a stub that fails to start.
 if(SONAR_BUILD_SHADERS)

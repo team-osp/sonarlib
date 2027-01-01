@@ -6,6 +6,7 @@
 // decodes to are checked on the GPU tier (tests/gpu/emu64_texture_test.cpp). Expected values come from emu64.c in
 // the Animal Crossing decompilation.
 #include <sonar/dev/alloc.h>
+#include <sonar/dev/render.h>
 #include <sonar/base/alloc.h>
 #include <sonar/sonar.h>
 
@@ -238,21 +239,25 @@ TEST_CASE("kit emu64: a tile's texels are read again when it changes and at each
     CHECK_EQ(tiles.bound(1), first);
 }
 
-TEST_CASE("kit emu64: a texture no tile binds for 30 frames is released") {
+TEST_CASE("kit emu64: a texture no tile binds for cache_frames_kept frames is released") {
     Library library;
+    sl_render_texture_caps caps{};
+    sl_render_get_texture_caps(&caps);
+    REQUIRE(caps.cache_frames_kept > 0u);
+    const uint32_t keep = caps.cache_frames_kept;
     Tiles tiles;
     const uint32_t first = tiles.bound(0);
-    for (int i = 0; i < 30; ++i)
+    for (uint32_t i = 0; i < keep; ++i)
         sl_emu64_textures_frame(tiles.t);
     CHECK_EQ(kept(), 1u);
     CHECK_EQ(tiles.bound(0), first);
-    for (int i = 0; i < 31; ++i)
+    for (uint32_t i = 0; i < keep + 1u; ++i)
         sl_emu64_textures_frame(tiles.t);
     CHECK_EQ(kept(), 0u);
     const uint32_t again = tiles.bound(0);
     CHECK(again != 0);
     CHECK(again != first);
-    for (int i = 0; i < 31; ++i) {
+    for (uint32_t i = 0; i < keep + 1u; ++i) {
         sl_emu64_textures_frame(tiles.t);
         CHECK_EQ(tiles.bound(5), again);
     }

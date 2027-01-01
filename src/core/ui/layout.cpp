@@ -26,11 +26,17 @@ constexpr const char* textures_distance[] = {"sonar.video.draw_distance", "sonar
 constexpr const char* compatibility[] = {"sonar.video.specialized_shaders", "sonar.video.exact_materials"};
 
 // ---- Display ----
-constexpr const char* window[] = {"sonar.video.mode", "sonar.video.widescreen", "sonar.video.hdr",
+constexpr const char* window[] = {"sonar.video.mode",
+                                  "sonar.video.widescreen",
+                                  "sonar.video.hdr",
+                                  "sonar.video.hdr_paper_white",
+                                  "sonar.video.hdr_peak_brightness",
+                                  "sonar.video.hdr_contrast",
+                                  "sonar.video.hdr_vibrancy",
                                   "sonar.video.ui_scale"};
 constexpr const char* timing[] = {"sonar.video.pacing", "sonar.video.frame_limit", "sonar.video.interpolation",
                                   "sonar.video.smooth_motion", "sonar.video.present_delay"};
-constexpr const char* overlay[] = {"sonar.ui.hud", "sonar.ui.toasts", "sonar.ui.effects"};
+constexpr const char* overlay[] = {"sonar.ui.opacity", "sonar.ui.hud", "sonar.ui.toasts", "sonar.ui.effects"};
 
 // ---- Audio and input ----
 constexpr const char* sound[] = {"sonar.audio.volume"};

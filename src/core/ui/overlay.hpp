@@ -90,7 +90,10 @@ class Overlay {
     sl_result add_markup_page(const sl_ui_markup_page_desc& desc, sl_ui_page* out);
     sl_result add_page_section(sl_ui_page page, const sl_ui_section_desc& desc, sl_ui_section* out);
     sl_result remove_page_section(sl_ui_section section);
+    sl_result add_drop_handler(const sl_ui_drop_handler_desc& desc, sl_ui_drop_handler* out);
+    sl_result remove_drop_handler(sl_ui_drop_handler handler);
     void set_save_store(sl_save_store store) { saves_page_.set_store(store); }
+    void set_save_change_callback(sl_ui_save_change_fn fn, void* user) { saves_page_.set_change_callback(fn, user); }
 
     void set_renderer(Renderer* renderer) { render_.set_renderer(renderer); }
     Renderer* renderer() const { return render_.renderer(); }
@@ -152,6 +155,32 @@ class Overlay {
         MarkupPageState markup;
     };
 
+    struct DropHandler {
+        uint32_t id = 0;
+        int32_t order = 0;
+        uint64_t seq = 0;
+        void (*inspect)(void* user, const char* path, int is_directory, sl_ui_drop_offer* offer) = nullptr;
+        void (*invoke)(void* user, const char* path, const char* option_id) = nullptr;
+        void* user = nullptr;
+    };
+
+    struct PendingDrop {
+        static constexpr uint32_t max_options = 12;
+        struct Option {
+            uint32_t handler_id = 0; // 0: Overlay built-in
+            char id[32] = {};
+            char label[64] = {};
+            bool primary = false;
+        };
+        bool active = false;
+        bool is_directory = false;
+        char path[SL_FS_PATH_SIZE] = {};
+        char name[128] = {};
+        char summary[256] = {};
+        Option options[max_options]{};
+        uint32_t option_count = 0;
+    };
+
     // An element of the sheet whose markup is set when it changes.
     struct Text {
         Rml::Element* element = nullptr;
@@ -164,6 +193,7 @@ class Overlay {
     Page* find(uint32_t id) const;
     PageSection* find_section(uint32_t id) const;
     bool has_page_sections(uint32_t page_id) const;
+    bool page_body_replaced(uint32_t page_id) const;
 
     // The pages.
     void refresh_settings();
@@ -183,7 +213,13 @@ class Overlay {
     bool locked_stop(int stop) const; // a setting's row whose control changes nothing (setting_fixed)
     void port_act(const char* id);
     void section_act(const char* value);
+    void handle_drop_file(const char* raw_path);
+    void write_drop_prompt();
+    void drop_act(uint32_t index);
+    void flush_page_notices();
     void apply_theme();
+    void apply_opacity();
+    void sync_opacity();
     bool write_sheet(Page& page);
     void reset_page(Page& page);
 
@@ -270,6 +306,11 @@ class Overlay {
     uint32_t section_count_ = 0;
     uint32_t next_section_id_ = 1;
     uint64_t next_section_seq_ = 1;
+    DropHandler* drop_handlers_[SL_UI_MAX_DROP_HANDLERS] = {};
+    uint32_t drop_handler_count_ = 0;
+    uint32_t next_drop_handler_id_ = 1;
+    uint64_t next_drop_handler_seq_ = 1;
+    PendingDrop pending_drop_{};
     uint32_t select_request_ = 0;
     uint32_t current_id_ = 0;
     uint32_t current_at_ = 0;           // the page shown's place in shown_, as of the last frame
@@ -351,10 +392,12 @@ class Overlay {
     Rml::Context* context_ = nullptr;
     Rml::ElementDocument* document_ = nullptr;
     sl_setting effects_{}; // sonar.ui.effects
+    sl_setting opacity_{}; // sonar.ui.opacity
     sl_setting hud_{};     // sonar.ui.hud
     sl_setting toasts_{};  // sonar.ui.toasts
     sl_setting pos_x_{};   // sonar.ui.pos_x (-1: centered)
     sl_setting pos_y_{};   // sonar.ui.pos_y (-1: centered)
+    int64_t applied_opacity_ = -1;
     Rml::Element* body_element_ = nullptr;
     Rml::Element* rail_element_ = nullptr;
     Rml::Element* popup_element_ = nullptr;

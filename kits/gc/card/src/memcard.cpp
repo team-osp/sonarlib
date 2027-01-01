@@ -1085,6 +1085,49 @@ bool memcard_holds(sl_save_store store, const char* card) {
     return false;
 }
 
+bool memcard_reload_card_locked(sl_save_store store, const char* card, uint64_t now, bool* raise) {
+    if (raise)
+        *raise = false;
+    Kit& k = kit();
+    if (!k.started || !card || !card[0] || k.desc.store.id != store.id)
+        return true;
+    for (Slot& s : k.slots) {
+        if (!s.inserted || std::strcmp(s.name, card) != 0)
+            continue;
+        if (s.busy) {
+            if (s.taken.assign(s.name)) {
+                s.marked = true;
+                if (raise)
+                    *raise = true;
+            }
+            return true;
+        }
+#if defined(SL_PLATFORM_CONSOLE)
+        flush_all_dirty(s, true);
+#endif
+        if (s.mounted && s.detach) {
+            s.detached = Delivery{true, s.detach, s.detach_user, SL_MEMCARD_NO_CARD};
+            if (raise)
+                *raise = true;
+        }
+        s.mounted = false;
+        s.detach = nullptr;
+        s.detach_user = nullptr;
+        const uint16_t mbits = s.header.size_mbits ? s.header.size_mbits : 16;
+        clear_files(s);
+        s.broken = false;
+        if (!load_card(s, mbits, now)) {
+            clear_files(s);
+            return false;
+        }
+        s.result = SL_MEMCARD_READY;
+        return true;
+    }
+    return true;
+}
+
+void memcard_raise_irq(bool raise) { raise_completion(raise); }
+
 } // namespace sonar::card
 
 extern "C" {
@@ -1200,6 +1243,44 @@ void sl_memcard_eject(uint32_t slot) {
         }
     }
     raise_completion(raise);
+}
+
+sl_result sl_memcard_reload(uint32_t slot) {
+    if (slot >= SL_MEMCARD_SLOTS)
+        return SL_ERROR_INVALID_ARGUMENT;
+#if defined(SL_PLATFORM_CONSOLE)
+    wait_console_slot(slot);
+#endif
+    const uint64_t now = sl_os_is_started() ? sl_os_get_ticks() : 0;
+    Kit& k = kit();
+    bool raise = false;
+    sl_result result = SL_OK;
+    {
+        std::lock_guard<std::mutex> lock(k.m);
+        if (!k.started)
+            return SL_ERROR_NOT_INITIALIZED;
+        Slot& s = k.slots[slot];
+        if (!s.inserted)
+            return SL_ERROR_NOT_FOUND;
+        if (!sonar::card::memcard_reload_card_locked(k.desc.store, s.name, now, &raise))
+            result = SL_ERROR_IO;
+    }
+    raise_completion(raise);
+    return result;
+}
+
+sl_result sl_memcard_reload_card(sl_save_store store, const char* card) {
+    if (store.id == 0 || !card || !valid_card_name(card))
+        return SL_ERROR_INVALID_ARGUMENT;
+    const uint64_t now = sl_os_is_started() ? sl_os_get_ticks() : 0;
+    bool raise = false;
+    bool ok = true;
+    {
+        std::lock_guard<std::mutex> lock(kit().m);
+        ok = sonar::card::memcard_reload_card_locked(store, card, now, &raise);
+    }
+    raise_completion(raise);
+    return ok ? SL_OK : SL_ERROR_IO;
 }
 
 sl_memcard_result sl_memcard_get_card(uint32_t slot, char* name, size_t capacity) {

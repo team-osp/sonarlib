@@ -42,6 +42,7 @@
 SL_EXTERN_C_BEGIN
 
 #define SL_MEMCARD_STORE_REPLACE 0x1u /**< the card, or the file of the same game, maker and name, is replaced */
+#define SL_MEMCARD_STORE_RELOAD 0x2u  /**< if a slot holds the card, update it in place and reload the slot safely */
 
 /** 1 when the kit and these calls take `card` as a card's name, 0 otherwise, and for NULL: 1 to
     SL_MEMCARD_CARD_NAME_MAX_LEN characters of a-z, 0-9, '_' and '-', not ending in "-f" and three digits, which would
@@ -135,10 +136,34 @@ SL_API sl_memcard_result sl_memcard_store_remove_file(sl_save_store store, const
     save of that name; SL_MEMCARD_IO_ERROR when the store fails. Any thread but interrupt context. */
 SL_API sl_memcard_result sl_memcard_store_remove(sl_save_store store, const char* card);
 
+/** Reloads any slot currently holding `card` from `store` so external changes to the save store (such as restoring a
+    backup or importing a `.slsave`) take effect without leaving stale card bytes in memory. No-op returning SL_OK if
+    the kit is not running or no slot holds `card`. Safe from any thread. */
+SL_API sl_result sl_memcard_reload_card(sl_save_store store, const char* card);
+
+/** Optional callback invoked when the player clicks "Reload to Title" in the memory card UI after restoring or
+    swapping a save while in-game. Main thread. */
+typedef void (*sl_memcard_ui_reset_fn)(void* user);
+
+/** Registers or clears (`fn == NULL`) the optional soft-reset callback offered by the memory card manager UI so
+    ports can cleanly return to the title screen without saving after restoring a backup. Main thread. */
+SL_API void sl_memcard_ui_set_reset_callback(sl_memcard_ui_reset_fn fn, void* user);
+
+/** Optional callback queried when the memory card UI imports standalone `.gci` files or a Dolphin GCI folder (which
+    carry no `.raw` card header). If a game ties saves to `CARDGetSerialNo`, return nonzero and write the expected
+    64-bit card serial to `*serial_no_out` so the imported card's 32-byte header serial produces that exact
+    `CARDGetSerialNo` value. Main thread. */
+typedef int (*sl_memcard_ui_gci_serial_fn)(void* user, const sl_card_dir_entry* entry, const void* gci, size_t size,
+                                           uint64_t* serial_no_out);
+
+/** Registers or clears (`fn == NULL`) the optional GCI serial-matching callback used when importing `.gci` files or
+    Dolphin GCI folders in the memory card manager UI. Main thread. */
+SL_API void sl_memcard_ui_set_gci_serial_callback(sl_memcard_ui_gci_serial_fn fn, void* user);
+
 /** Attaches the GameCube memory card manager section to sonarlib's overlay Saves page (sl_ui_add_page_section) so
-   players can switch Slot A / Slot B cards, create cards, import/export .raw/.gcp/.gci files, and copy single save
-   files between cards right inside the GUI. Returns SL_ERROR_UNSUPPORTED when sonarlib was built without UI. Main
-   thread. */
+   players can switch Slot A / Slot B cards, create cards, import/export .raw/.gcp/.gci files, restore recent save
+   backups, and copy single save files between cards right inside the GUI. Returns SL_ERROR_UNSUPPORTED when sonarlib
+   was built without UI. Main thread. */
 SL_API sl_result sl_memcard_ui_register(sl_save_store store);
 /** Disconnects the memory card kit from the overlay's Saves page. Main thread. */
 SL_API void sl_memcard_ui_unregister(void);

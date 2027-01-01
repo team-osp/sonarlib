@@ -200,6 +200,11 @@ SL_API sl_result sl_memcard_insert(uint32_t slot, const sl_memcard_card_desc* de
     a callback of an operation not yet delivered still runs, with the operation's result. It does nothing before init,
     for a slot past the last or for an empty slot. Game thread. */
 SL_API void sl_memcard_eject(uint32_t slot);
+/** Reloads the card currently in `slot` from the save store, dropping any cached host copies and detaching a mounted
+    card cleanly through the completion interrupt so the game re-mounts and reads the updated files. Safe from any
+    thread (including the UI/main thread). SL_ERROR_NOT_INITIALIZED before init, SL_ERROR_INVALID_ARGUMENT for a slot
+    past the last, SL_ERROR_NOT_FOUND when the slot is empty, SL_ERROR_IO when the store fails. */
+SL_API sl_result sl_memcard_reload(uint32_t slot);
 
 /** The name of the card in the slot, mounted or not, copied to `name` with its NUL: SL_MEMCARD_READY. With no card, for
     a slot past the last and before init, it writes "" and returns SL_MEMCARD_NO_CARD. SL_MEMCARD_FATAL_ERROR for a

@@ -5,6 +5,7 @@
 
 #include <sonar/log.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace sonar {
@@ -140,6 +141,10 @@ gpu::HdrMode SwapchainTarget::hdr_mode() const {
     return device_ && window_ ? device_->hdr_mode(window_) : gpu::HdrMode::none;
 }
 
+bool SwapchainTarget::hdr_params(float* paper_white, float* peak_nits) const {
+    return device_ && window_ && device_->hdr_params(window_, paper_white, peak_nits);
+}
+
 bool SwapchainTarget::present() {
     shown_ = false;
     if (!device_)
@@ -220,10 +225,22 @@ bool SwapchainTarget::read_pixels(void* out, uint32_t row_bytes) {
 }
 
 void SwapchainTarget::draw(gpu::CommandBuffer* cmd, gpu::Texture* target, uint32_t width, uint32_t height) {
-    // The image goes into the overlay's canvas when it has one this present, and the overlay copies it over.
-    gpu::Texture* canvas = overlay_ ? overlay_->canvas(target, width, height) : nullptr;
+    const gpu::HdrMode hdr = hdr_mode();
+    if (overlay_) {
+        overlay_->set_hdr_mode(hdr);
+        if (hdr != gpu::HdrMode::none) {
+            float ui_pw = 220.0f, disp_pk = 800.0f;
+            (void)hdr_params(&ui_pw, &disp_pk);
+            const float game_pw = hdr_tuned_ ? hdr_paper_white_ : ui_pw;
+            const float game_pk = hdr_tuned_ ? std::max(hdr_peak_nits_, game_pw) : disp_pk;
+            overlay_->set_hdr_params(game_pw, game_pk, ui_pw, hdr_contrast_, hdr_saturation_);
+        }
+    }
+    // In HDR mode skip the swapchain-format canvas so game HDR expansion runs directly on target and the 2D HUD +
+    // Sonarlib UI render in SDR rgba8_unorm and composite cleanly at exact paper white with zero HDR boost.
+    gpu::Texture* canvas = (overlay_ && hdr == gpu::HdrMode::none) ? overlay_->canvas(target, width, height) : nullptr;
     gpu::Texture* into = canvas ? canvas : target;
-    if (image_ && overlay_ && overlay_->draw_image(cmd, image_, into, width, height, follows_, hdr_mode())) {
+    if (image_ && overlay_ && overlay_->draw_image(cmd, image_, into, width, height, follows_, hdr)) {
         // drawn through the overlay
     } else if (image_) {
         const gpu::TextureDesc& source = device_->texture_desc(image_);

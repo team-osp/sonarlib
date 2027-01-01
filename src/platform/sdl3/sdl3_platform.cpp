@@ -2,6 +2,8 @@
 // The platform backend on SDL3.
 #include "platform/platform.hpp"
 
+#include <sonar/base/memory.hpp>
+#include <sonar/base/string.hpp>
 #include <sonar/hash.h>
 #include <sonar/log.h>
 #include <sonar/time.h>
@@ -43,6 +45,13 @@ struct Joystick {
     SDL_Joystick* joystick = nullptr;
 };
 
+struct DropEntry {
+    uint32_t window = 0;
+    char path[1024] = {};
+};
+
+constexpr uint32_t max_drops = 16;
+
 struct State {
     bool video = false;
     bool gamepads = false;
@@ -50,6 +59,9 @@ struct State {
     bool placed = false;    // the video driver reports where windows are: not Wayland's, whose desktop never says
     Gamepad pads[max_gamepads];
     Joystick sticks[max_gamepads];
+    DropEntry drops[max_drops];
+    uint32_t drop_head = 0;
+    uint32_t drop_count = 0;
 };
 
 State g_state;
@@ -493,6 +505,14 @@ bool translate(const SDL_Event& e, uint64_t host_now, uint64_t sdl_now, Event& o
         out.raw = {RawKind::hat, e.jhat.hat, e.jhat.value};
         out.input.time_ns = time;
         return true;
+    case SDL_EVENT_DROP_FILE:
+        if (e.drop.data && e.drop.data[0] && g_state.drop_count < max_drops) {
+            const uint32_t slot = (g_state.drop_head + g_state.drop_count) % max_drops;
+            g_state.drops[slot].window = e.drop.windowID;
+            copy_utf8(g_state.drops[slot].path, e.drop.data);
+            ++g_state.drop_count;
+        }
+        return false;
     default: return false;
     }
 }
@@ -929,6 +949,140 @@ bool clipboard_text(char* out, size_t cap) {
     std::memcpy(out, text, length);
     out[length] = '\0';
     SDL_free(text);
+    return true;
+}
+
+// ---- Native file dialogs --------------------------------------------------------------------------------------------
+
+namespace {
+
+struct DialogRequest {
+    FileDialogFn callback = nullptr;
+    void* user = nullptr;
+    Vector<String> names;
+    Vector<String> patterns;
+    Vector<SDL_DialogFileFilter> filters;
+};
+
+void SDLCALL on_sdl_dialog(void* userdata, const char* const* filelist, int /*filter*/) {
+    auto* req = static_cast<DialogRequest*>(userdata);
+    if (!req)
+        return;
+    FileDialogStatus status = FileDialogStatus::cancelled;
+    const char* path = "";
+    const char* error = "";
+    if (!filelist) {
+        status = FileDialogStatus::error;
+        error = SDL_GetError();
+        if (!error)
+            error = "";
+    } else if (filelist[0] && filelist[0][0]) {
+        status = FileDialogStatus::ok;
+        path = filelist[0];
+    }
+    const FileDialogFn cb = req->callback;
+    void* user = req->user;
+    if (cb)
+        cb(user, status, path, error);
+    mem_delete(req);
+}
+
+} // namespace
+
+bool file_dialog_available() {
+    if (!g_state.video)
+        return false;
+    const char* driver = SDL_GetCurrentVideoDriver();
+    if (!driver || !driver[0])
+        return false;
+    return std::strcmp(driver, "dummy") != 0 && std::strcmp(driver, "offscreen") != 0;
+}
+
+sl_result show_file_dialog(const FileDialogDesc& desc, FileDialogFn callback, void* user) {
+    if (!callback || (desc.filter_count > 0 && !desc.filters))
+        return SL_ERROR_INVALID_ARGUMENT;
+    if (!file_dialog_available())
+        return SL_ERROR_UNSUPPORTED;
+    SDL_FileDialogType sdl_type = SDL_FILEDIALOG_OPENFILE;
+    switch (desc.kind) {
+    case FileDialogKind::open_file: sdl_type = SDL_FILEDIALOG_OPENFILE; break;
+    case FileDialogKind::save_file: sdl_type = SDL_FILEDIALOG_SAVEFILE; break;
+    case FileDialogKind::open_folder: sdl_type = SDL_FILEDIALOG_OPENFOLDER; break;
+    default: return SL_ERROR_INVALID_ARGUMENT;
+    }
+
+    DialogRequest* req = mem_new<DialogRequest>();
+    if (!req)
+        return SL_ERROR_OUT_OF_MEMORY;
+    req->callback = callback;
+    req->user = user;
+
+    if (desc.kind != FileDialogKind::open_folder && desc.filter_count > 0) {
+        if (!req->names.reserve(desc.filter_count) || !req->patterns.reserve(desc.filter_count) ||
+            !req->filters.reserve(desc.filter_count)) {
+            mem_delete(req);
+            return SL_ERROR_OUT_OF_MEMORY;
+        }
+        for (uint32_t i = 0; i < desc.filter_count; ++i) {
+            const char* n = desc.filters[i].name;
+            const char* p = desc.filters[i].pattern;
+            if (!n || !n[0] || !p || !p[0]) {
+                mem_delete(req);
+                return SL_ERROR_INVALID_ARGUMENT;
+            }
+            String ns, ps;
+            if (!ns.assign(n) || !ps.assign(p) || !req->names.push_back(std::move(ns)) ||
+                !req->patterns.push_back(std::move(ps))) {
+                mem_delete(req);
+                return SL_ERROR_OUT_OF_MEMORY;
+            }
+        }
+        for (uint32_t i = 0; i < desc.filter_count; ++i) {
+            SDL_DialogFileFilter f{};
+            f.name = req->names[i].c_str();
+            f.pattern = req->patterns[i].c_str();
+            if (!req->filters.push_back(f)) {
+                mem_delete(req);
+                return SL_ERROR_OUT_OF_MEMORY;
+            }
+        }
+    }
+
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    if (!props) {
+        mem_delete(req);
+        return SL_ERROR_OUT_OF_MEMORY;
+    }
+    if (SDL_Window* parent = window_of(desc.window))
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, parent);
+    if (desc.title && desc.title[0])
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, desc.title);
+    if (desc.default_location && desc.default_location[0])
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, desc.default_location);
+    if (desc.accept_label && desc.accept_label[0])
+        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_ACCEPT_STRING, desc.accept_label);
+    SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN, false);
+    if (!req->filters.empty()) {
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, req->filters.data());
+        SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, static_cast<Sint64>(req->filters.size()));
+    }
+
+    SDL_ShowFileDialogWithProperties(sdl_type, on_sdl_dialog, req, props);
+    SDL_DestroyProperties(props);
+    return SL_OK;
+}
+
+bool poll_dropped_file(uint32_t* window, char* out, size_t cap) {
+    if (!g_state.video || g_state.drop_count == 0 || !out || cap == 0)
+        return false;
+    const DropEntry& entry = g_state.drops[g_state.drop_head];
+    if (window)
+        *window = entry.window;
+    const size_t len = std::min(std::strlen(entry.path), cap - 1);
+    std::memcpy(out, entry.path, len);
+    out[len] = '\0';
+    g_state.drop_head = (g_state.drop_head + 1) % max_drops;
+    --g_state.drop_count;
     return true;
 }
 

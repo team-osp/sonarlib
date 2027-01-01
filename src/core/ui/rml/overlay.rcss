@@ -10,7 +10,10 @@ body {
     --accent: #4fa3ff;
     --accent-ink: #061326;
     --accent-soft: #4fa3ff2b; /* the accent at 17% */
-    --sheet: #071326a8;       /* rgba(7, 19, 38, 0.66): deep navy blue, crisp and translucent */
+    --sheet: #071326cc;       /* rgba(7, 19, 38, 0.80): deep navy blue, crisp and translucent */
+    --sheet-bar: #040d1c44;
+    --sheet-rail: #040d1c2d;
+    --sheet-details: #040d1c20;
     --raise: #8cc4ff10;       /* subtle cool blue tint */
     --raise-2: #8cc4ff1f;
     --line: #7ab8ff22;
@@ -91,7 +94,7 @@ scrollbarhorizontal { height: 0; }
     align-items: center;
     padding: 0 10dp 0 14dp;
     border-bottom: 1dp var(--line);
-    background-color: #040d1c55;
+    background-color: var(--sheet-bar);
     cursor: move;
 }
 #topbar-drag {
@@ -135,7 +138,7 @@ scrollbarhorizontal { height: 0; }
     flex-direction: column;
     padding: 12dp 10dp 10dp;
     border-right: 1dp var(--line);
-    background-color: #040d1c38;
+    background-color: var(--sheet-rail);
     overflow: hidden;
 }
 #brand { display: flex; flex-direction: row; align-items: center; padding: 0 6dp 10dp; gap: 9dp; cursor: move; }
@@ -382,7 +385,7 @@ input.field selection { background-color: var(--accent-soft); color: var(--fg); 
 #details {
     width: 214dp; flex: 0 0 214dp; padding: 16dp 15dp; overflow-y: auto;
     border-left: 1dp var(--line);
-    background-color: #040d1c28;
+    background-color: var(--sheet-details);
 }
 #details h3 { font-size: 16dp; font-weight: bold; line-height: 1.25; }
 #detail-key { font-family: "JetBrains Mono"; font-size: 10dp; color: var(--fg-3); margin-top: 3dp; word-break: break-all; }
@@ -410,7 +413,7 @@ input.field selection { background-color: var(--accent-soft); color: var(--fg); 
 #foot {
     display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10dp;
     padding: 9dp 16dp; border-top: 1dp var(--line);
-    background-color: #040d1c38;
+    background-color: var(--sheet-rail);
 }
 #status { color: var(--fg-2); font-size: 12dp; }
 #hints {
@@ -483,12 +486,15 @@ table.t tr.focus td { background-color: var(--raise-2); }
 /* ---- Saves ---- */
 
 .confirm {
-    margin-top: 10dp; padding: 12dp 14dp;
+    margin-top: 10dp; margin-bottom: 10dp; padding: 12dp 14dp;
     background-color: var(--raise-2); border: 1dp var(--accent); border-radius: var(--radius-box);
 }
 .confirm p { margin-bottom: 8dp; }
 .confirm .warn { color: var(--warn); }
+.confirm .sub { color: var(--fg-2); font-size: 11dp; font-family: "JetBrains Mono"; word-break: break-all; }
 .statusline { margin-top: 10dp; color: var(--fg-2); font-size: 12dp; }
+.hint-line { color: var(--fg-3); font-size: 11dp; padding: 4dp 13dp 6dp; line-height: 1.4; }
+.hint-line b { color: var(--fg-2); font-weight: 600; }
 .field-row { display: flex; flex-direction: row; align-items: center; gap: 10dp; padding: 6dp 13dp; }
 .field-row .k { width: 96dp; flex: 0 0 96dp; color: var(--fg-2); font-size: 12dp; }
 
@@ -559,9 +565,9 @@ body.closed { decorator: none; }
 }
 
 /* ---- Effects off (sonar.ui.effects) ----
-   The flat sheet: no shadow, gradient, rounded clipping or motion. A port's --sheet stays. */
+   The flat sheet: no shadow, gradient, rounded clipping or motion. */
 
-body.plain { --sheet: #071326d4; decorator: none; }
+body.plain { decorator: none; }
 .plain #hud { background-color: #071326dc; }
 .plain #toast { box-shadow: none; animation: none; }
 .plain #sheet { overflow: visible; box-shadow: none; animation: none; }
