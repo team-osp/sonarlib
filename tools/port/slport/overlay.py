@@ -156,10 +156,11 @@ def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=(), port=
     the lock's override files, by each file's absolute path: they are made in a copy of the file under COPIES in the
     folder, which the overlay includes in the override's place."""
     extra = dict(extra or {})
-    port = {path: list(edits) for path, edits in (port or {}).items() if edits}
+    port = {os.path.normpath(path): list(edits) for path, edits in (port or {}).items() if edits}
     result = Plan()
     tree = os.path.join(out, folder)
-    copies = {path: os.path.join(tree, COPIES, os.path.relpath(path, manifest.root)) for path in port}
+    copies = {path: os.path.normpath(os.path.join(tree, COPIES, os.path.relpath(path, manifest.root))) for path in port}
+    copies_nc = {os.path.normcase(path): copy for path, copy in copies.items()}
 
     def overlay_of(path):
         return os.path.join(tree, os.path.relpath(path, decomp.root))
@@ -168,7 +169,7 @@ def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=(), port=
     shadowed = set()
     for entry in lock["headers"]:
         original = decomp.path(entry["original"])
-        redirect[original] = os.path.join(manifest.root, entry["file"])
+        redirect[original] = os.path.normpath(os.path.join(manifest.root, entry["file"]))
         shadowed.add(original)
     by_source = {}
     for entry in lock["overrides"]:
@@ -228,8 +229,9 @@ def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=(), port=
             found = own_includes(path, data)
         edits = []
         for entry in by_source.get(path, ()):
-            override = os.path.join(manifest.root, entry["file"])
-            edits.append(replacement(data, entry["begin"], entry["end"], copies.get(override, override), path))
+            override = os.path.normpath(os.path.join(manifest.root, entry["file"]))
+            edits.append(replacement(data, entry["begin"], entry["end"],
+                                     copies_nc.get(os.path.normcase(override), override), path))
         replaced = list(edits)
         edits += extra.get(path, ())
         for start, end, target in found:
@@ -249,7 +251,7 @@ def plan(manifest, decomp, lock, out, folder="tree", extra=None, units=(), port=
             data = file.read()
         edits = port[path]
         for start, end, target in own_includes(path, data):
-            edits.append((start, end, b'"' + _path_bytes(copies.get(target, target)) + b'"'))
+            edits.append((start, end, b'"' + _path_bytes(copies_nc.get(os.path.normcase(target), target)) + b'"'))
         edits.sort(key=lambda edit: (edit[0], edit[1]))
         head = b'#line 1 "' + _path_bytes(path) + b'"\n'
         result.copies[path] = copies[path]

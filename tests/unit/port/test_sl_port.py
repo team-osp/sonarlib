@@ -1804,8 +1804,12 @@ class Layout(unittest.TestCase):
 
     def test_header_override_keeps_inline(self):
         # An override (.cpp) spliced into a header (.h) belongs to that header: layout must not strip its inline
-        # keyword as if the override were a source-file definition.
-        symbols = "inline_hdr__8LayKeyedFv = .text:0x80003B80; // type:function size:0x10 scope:weak\n"
+        # keyword as if the override were a source-file definition, while a source-spliced override still has inline
+        # stripped into its .port copy, including when os.path.normcase folds case (as on Windows).
+        symbols = (
+            "inline_hdr__8LayKeyedFv = .text:0x80003B80; // type:function size:0x10 scope:weak\n"
+            "__dt__8LayKeyedFv = .text:0x80003B90; // type:function size:0x10 scope:weak\n"
+        )
         ws = fixture_workspace(self, LAYOUT, LAYOUT_SPLITS, LAYOUT_TABLE, symbols)
         lay_h = read(os.path.join(ws.origin, "include/game/lay.h")).decode()
         lay_h = lay_h.replace(
@@ -1816,19 +1820,27 @@ class Layout(unittest.TestCase):
         ws.commit("header inline", files={"include/game/lay.h": lay_h})
         git(ws.decomp, "fetch", "-q", "origin")
         git(ws.decomp, "checkout", "-q", "origin/main")
-        write(ws.path("override/lay_inline_hdr.cpp"),
+        write(ws.path("override/LayInlineHdr.cpp"),
               "// sonar-override: fixture .text:0x80003B80 portability\n"
               "inline u32 LayKeyed::inline_hdr()\n{\n    return *(u32 *)((u8 *)this + 0x4) + value;\n}\n")
+        write(ws.path("override/LayInlineSrc.cpp"),
+              "// sonar-override: fixture .text:0x80003B90 portability\n"
+              "inline LayKeyed::~LayKeyed() {}\n")
         ws.ok(self, "lock", "--repin")
         out = os.path.join(ws.root, "out")
         ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
         commands, _ = compile_commands(ws, out)
-        ws.ok(self, "rewrite", "--out", out, "--pass", "layout", commands)
+        normcase = os.path.normcase
+        with mock.patch("os.path.normcase", side_effect=lambda p: normcase(p).lower()):
+            rewrite.run(Port(ws.port), out, ["layout"], commands, jobs=1)
         lay_h_out = read(os.path.join(out, "tree", "include/game/lay.h")).decode()
-        self.assertIn("lay_inline_hdr.cpp", lay_h_out)
-        override_copy = os.path.join(out, "tree", ".port", "override/lay_inline_hdr.cpp")
-        if os.path.exists(override_copy):
-            self.assertIn("inline u32 LayKeyed::inline_hdr()", read(override_copy).decode())
+        self.assertIn("LayInlineHdr.cpp", lay_h_out)
+        self.assertFalse(os.path.exists(os.path.join(out, "tree", ".port", "override", "LayInlineHdr.cpp")))
+        src_copy = os.path.join(out, "tree", ".port", "override", "LayInlineSrc.cpp")
+        self.assertTrue(os.path.exists(src_copy))
+        self.assertIn("\nLayKeyed::~LayKeyed() {}\n", read(src_copy).decode())
+        lay_cpp_out = read(os.path.join(out, "tree", "src/main/lay.cpp")).decode()
+        self.assertIn(f'\n#include "{src_copy.replace(os.sep, "/")}"\n#line ', lay_cpp_out)
         report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
         self.assertIn("LayKeyed::~LayKeyed\n", report)
         self.assertNotIn("LayKeyed::inline_hdr\n", report)
@@ -2985,6 +2997,27 @@ class Convert(unittest.TestCase):
         self.assertRegex(c_unit, r"^// sonar-rewrite [0-9a-f]+\n#include <sonar/legacy/runtime\.h>\n#line 1 ")
         self.assertIn("    u16 narrow = value;\n", c_unit)
         self.assertIn("    return (int)value - narrow;\n", c_unit)
+
+    def test_override_edits_case_folding(self):
+        # Override edits, their .port copies, and propagated includes match when os.path.normcase folds path case.
+        ws, out, commands, _ = self.prepared()
+        os.rename(ws.path("override/cvt_overridden.cpp"), ws.path("override/CvtOverridden.cpp"))
+        ws.ok(self, "lock", "--repin")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "convert")
+        commands, _ = compile_commands(ws, out, [f"-I{os.path.join(SONARLIB, 'src', 'base', 'include')}"],
+                                       ["-Wno-narrowing"])
+        normcase = os.path.normcase
+        with mock.patch("os.path.normcase", side_effect=lambda p: normcase(p).lower()):
+            rewrite.run(Port(ws.port), out, ["convert"], commands, jobs=1)
+            check = rewrite.run(Port(ws.port), out, ["convert"], commands, jobs=1, check=True)
+        self.assertEqual(check.results["convert"].edits, {})
+        copy = os.path.join(out, "tree", ".port", "override", "CvtOverridden.cpp")
+        self.assertTrue(os.path.exists(copy))
+        unit = read(os.path.join(out, "tree", "src/main/convert.cpp")).decode()
+        self.assertIn(f'\n#include "{copy.replace(os.sep, "/")}"\n#line ', unit)
+        self.assertRegex(unit, r"^// sonar-rewrite [0-9a-f]+\n#include <sonar/legacy/runtime\.h>\n"
+                               r"#include <sonar/legacy/fp\.h>\n#line 1 ")
+        self.assertIn("    s16 narrow = sl_fp_fctiwz_i32(value);\n", read(copy).decode())
 
     def test_missing_object_and_bad_entry(self):
         ws, out, commands, _ = self.prepared("\n[rewrite.convert]\n")

@@ -979,11 +979,15 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
         if cache.current(cache.read_set(reads), skip=main):
             valid.add(key)
 
+    override_files = {}
     overrides = {}
     for entry in lock["overrides"]:
+        override = os.path.normpath(os.path.join(manifest.root, entry["file"]))
+        copy = os.path.normpath(os.path.join(copies, entry["file"]))
         source = os.path.normpath(os.path.join(decomp.root, entry["source"]))
-        overrides[os.path.normcase(os.path.normpath(os.path.join(manifest.root, entry["file"])))] = source
-        overrides[os.path.normcase(os.path.normpath(os.path.join(copies, entry["file"])))] = source
+        override_files[os.path.normcase(override)] = override
+        overrides[os.path.normcase(override)] = source
+        overrides[os.path.normcase(copy)] = source
     env = {"roots": roots, "maps": base.maps, "valid": valid, "version": version, "passes": list(passes),
            "configs": configs, "decomp": decomp.root, "relative_to": tree if check else decomp.root,
            "checked": checked, "overrides": overrides, "copies": os.path.normcase(os.path.normpath(copies)) + os.sep}
@@ -1070,12 +1074,14 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
             reads_of.setdefault(job.source, set()).update(records[job.key][1][4])
     # The edits of an override are made in a copy of it the tree holds; the port's other files stay as they are.
     port_edits = {}
-    decomp_prefix = os.path.normcase(decomp.root) + os.sep
+    decomp_prefix = os.path.normcase(os.path.normpath(decomp.root)) + os.sep
     for path in list(edits):
-        if not os.path.normcase(path).startswith(decomp_prefix):
+        norm = os.path.normcase(os.path.normpath(path))
+        if not norm.startswith(decomp_prefix):
             found = edits.pop(path)
-            if path in overrides:
-                port_edits[path] = found
+            override = override_files.get(norm)
+            if override is not None:
+                port_edits.setdefault(override, []).extend(found)
     plan = overlay.plan(manifest, decomp, lock, out, folder="tree", extra=edits, units=sources, port=port_edits)
     shas = {}
 
@@ -1091,8 +1097,9 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
     includes = {}
     for result in report.results.values():
         for path, names in getattr(result, "includes", {}).items():
-            if path in edits or path in plan.copies:
-                includes.setdefault(path, []).extend(name for name in names if name not in includes.get(path, ()))
+            target = override_files.get(os.path.normcase(os.path.normpath(path)), path)
+            if target in edits or target in plan.copies:
+                includes.setdefault(target, []).extend(name for name in names if name not in includes.get(target, ()))
     unit_set = set(sources)
     for path in sorted(set(includes) - unit_set):
         if path in plan.overlays:
@@ -1104,6 +1111,7 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
         read = {source}
         for path in sorted(reads_of.get(source, ())):
             original = _original(path, base_dir, decomp.root)
+            original = override_files.get(os.path.normcase(os.path.normpath(original)), original)
             read.add(original)
             if original != source and original in plan.overlays:
                 parts.append((decomp.relative(original), text_sha(original)))
@@ -1135,9 +1143,9 @@ def run(port, out, passes, commands, jobs=None, check=False, write=True, cache_n
 
 
 def _original(path, base_dir, decomp_root):
-    if os.path.normcase(path).startswith(os.path.normcase(base_dir) + os.sep):
-        return os.path.join(decomp_root, os.path.relpath(path, base_dir))
-    return path
+    if os.path.normcase(os.path.normpath(path)).startswith(os.path.normcase(os.path.normpath(base_dir)) + os.sep):
+        return os.path.normpath(os.path.join(decomp_root, os.path.relpath(path, base_dir)))
+    return os.path.normpath(path)
 
 
 def _escape(path):
