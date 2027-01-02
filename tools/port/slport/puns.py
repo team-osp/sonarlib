@@ -170,6 +170,8 @@ class Walk:
                           K.FUNCTION_TEMPLATE}
         self.records = {K.STRUCT_DECL, K.CLASS_DECL, K.UNION_DECL}
         self.templates = {K.CLASS_TEMPLATE, K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION}
+        self.typedefs = {k for k in (K.TYPEDEF_DECL, getattr(K, "TYPE_ALIAS_DECL", None)) if k is not None}
+        self.elaborated = getattr(T, "ELABORATED", None)
         self.casts = {K.CSTYLE_CAST_EXPR, K.CXX_STATIC_CAST_EXPR, K.CXX_REINTERPRET_CAST_EXPR,
                       K.CXX_FUNCTIONAL_CAST_EXPR, K.CXX_CONST_CAST_EXPR}
         _, _, self.named = locate._scopes(ci)
@@ -418,6 +420,18 @@ class Walk:
         return False
 
     def written(self, t):
+        """A type's spelling as the code wrote it, resolving member typedefs of external classes (such as libc++'s
+        std::vector<T>::value_type from data(), or libstdc++'s __alloc_traits::value_type from &v[0]) to their
+        canonical type so findings key identically across standard libraries."""
+        inner = t.get_named_type() if self.elaborated is not None and t.kind == self.elaborated else t
+        if inner.kind == self.T.TYPEDEF:
+            decl = inner.get_declaration()
+            if decl is not None and decl.kind in self.typedefs:
+                parent = decl.semantic_parent
+                if parent is not None and (parent.kind in self.records or parent.kind in self.templates):
+                    file, _ = self.ctx.file_location(decl.location)
+                    if file and self.ctx.classify(self.ctx.name(file))[0] == "other":
+                        t = t.get_canonical()
         return _clean(t.spelling)
 
     # the walk

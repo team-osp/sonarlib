@@ -3241,6 +3241,42 @@ class Puns(unittest.TestCase):
                  *self.check(ws, out, commands, [puns_entry("f", "cast", "t", [1, 2]),
                                                  puns_entry("f", "cast", "t", 2)]))
 
+    def test_external_member_typedef_resolved(self):
+        # Member typedefs inside external/stdlib classes (such as libc++'s std::vector<T>::value_type returned by
+        # data(), or libstdc++'s __alloc_traits::value_type from &v[0]) resolve to their canonical type so findings
+        # key identically across standard libraries; top-level external typedefs (like uint8_t) and port-local
+        # member typedefs keep their written names.
+        ws, out, commands = self.prepared()
+        ext_dir = os.path.join(ws.root, "ext_sys")
+        write(os.path.join(ext_dir, "ext_vec.h"),
+              "typedef unsigned char ext_u8;\n"
+              "template <class T> struct ExtVec { using value_type = T; value_type *data(); };\n")
+        seam_path = ws.path("seam/pun_seam.cpp")
+        write(seam_path, read(seam_path).decode() + (
+            '\n#include <ext_vec.h>\n'
+            'extern "C" void *memcpy(void *, const void *, __SIZE_TYPE__);\n'
+            'struct LocalVec { using value_type = u8; value_type *data(); };\n'
+            'void pun_seam_typedefs(ExtVec<ext_u8> &ev, const ext_u8 *eb, LocalVec &lv)\n'
+            '{\n'
+            '    PunHeader hdr;\n'
+            '    memcpy(&hdr, ev.data(), sizeof(hdr));\n'
+            '    memcpy(&hdr, eb, sizeof(hdr));\n'
+            '    memcpy(&hdr, lv.data(), sizeof(hdr));\n'
+            '}\n'
+        ))
+        entries = json.loads(read(commands).decode())
+        for entry in entries:
+            if entry["file"] == seam_path:
+                entry["arguments"] = entry["arguments"] + ["-isystem", ext_dir]
+        write(commands, json.dumps(entries, indent=2))
+        result = ws.fails(self, "puns failed", *self.check(ws, out, commands, puns_entries(PUNS_FOUND)))
+        self.assertIn("copy in pun_seam_typedefs(ExtVec<ext_u8> &, ext_u8 *, LocalVec &) (port no symbol): "
+                      "PunHeader from unsigned char by memcpy", result.stdout)
+        self.assertIn("copy in pun_seam_typedefs(ExtVec<ext_u8> &, ext_u8 *, LocalVec &) (port no symbol): "
+                      "PunHeader from ext_u8 by memcpy", result.stdout)
+        self.assertIn("copy in pun_seam_typedefs(ExtVec<ext_u8> &, ext_u8 *, LocalVec &) (port no symbol): "
+                      "PunHeader from value_type by memcpy", result.stdout)
+
     def test_skipped_without_commands(self):
         ws = workspace(self)
         missing = ws.path("build/compile_commands.json")
