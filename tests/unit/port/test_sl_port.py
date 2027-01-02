@@ -1802,6 +1802,49 @@ class Layout(unittest.TestCase):
         layout._keep_record(records, c)
         self.assertEqual(records["c:@S@Model@x.h:3"][2], "struct Model")
 
+    def test_header_override_keeps_inline(self):
+        # An override (.cpp) spliced into a header (.h) belongs to that header: layout must not strip its inline
+        # keyword as if the override were a source-file definition, while a source-spliced override still has inline
+        # stripped into its .port copy, including when os.path.normcase folds case (as on Windows).
+        symbols = (
+            "inline_hdr__8LayKeyedFv = .text:0x80003B80; // type:function size:0x10 scope:weak\n"
+            "__dt__8LayKeyedFv = .text:0x80003B90; // type:function size:0x10 scope:weak\n"
+        )
+        ws = fixture_workspace(self, LAYOUT, LAYOUT_SPLITS, LAYOUT_TABLE, symbols)
+        lay_h = read(os.path.join(ws.origin, "include/game/lay.h")).decode()
+        lay_h = lay_h.replace(
+            "    virtual u32 get();\n};",
+            "    virtual u32 get();\n    u32 inline_hdr();\n};\n\n"
+            "inline u32 LayKeyed::inline_hdr()\n{\n    return value;\n}",
+        )
+        ws.commit("header inline", files={"include/game/lay.h": lay_h})
+        git(ws.decomp, "fetch", "-q", "origin")
+        git(ws.decomp, "checkout", "-q", "origin/main")
+        write(ws.path("override/LayInlineHdr.cpp"),
+              "// sonar-override: fixture .text:0x80003B80 portability\n"
+              "inline u32 LayKeyed::inline_hdr()\n{\n    return *(u32 *)((u8 *)this + 0x4) + value;\n}\n")
+        write(ws.path("override/LayInlineSrc.cpp"),
+              "// sonar-override: fixture .text:0x80003B90 portability\n"
+              "inline LayKeyed::~LayKeyed() {}\n")
+        ws.ok(self, "lock", "--repin")
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "layout")
+        commands, _ = compile_commands(ws, out)
+        normcase = os.path.normcase
+        with mock.patch("os.path.normcase", side_effect=lambda p: normcase(p).lower()):
+            rewrite.run(Port(ws.port), out, ["layout"], commands, jobs=1)
+        lay_h_out = read(os.path.join(out, "tree", "include/game/lay.h")).decode()
+        self.assertIn("LayInlineHdr.cpp", lay_h_out)
+        self.assertFalse(os.path.exists(os.path.join(out, "tree", ".port", "override", "LayInlineHdr.cpp")))
+        src_copy = os.path.join(out, "tree", ".port", "override", "LayInlineSrc.cpp")
+        self.assertTrue(os.path.exists(src_copy))
+        self.assertIn("\nLayKeyed::~LayKeyed() {}\n", read(src_copy).decode())
+        lay_cpp_out = read(os.path.join(out, "tree", "src/main/lay.cpp")).decode()
+        self.assertIn(f'\n#include "{src_copy.replace(os.sep, "/")}"\n#line ', lay_cpp_out)
+        report = read(os.path.join(out, "rewrite", "layout.txt")).decode()
+        self.assertIn("LayKeyed::~LayKeyed\n", report)
+        self.assertNotIn("LayKeyed::inline_hdr\n", report)
+
     def test_unknown_key_refused(self):
         ws = fixture_workspace(self, LAYOUT, LAYOUT_SPLITS, LAYOUT_TABLE)
         ws.edit("port.toml", "allocators = ", "allocator = ")
@@ -2955,6 +2998,27 @@ class Convert(unittest.TestCase):
         self.assertIn("    u16 narrow = value;\n", c_unit)
         self.assertIn("    return (int)value - narrow;\n", c_unit)
 
+    def test_override_edits_case_folding(self):
+        # Override edits, their .port copies, and propagated includes match when os.path.normcase folds path case.
+        ws, out, commands, _ = self.prepared()
+        os.rename(ws.path("override/cvt_overridden.cpp"), ws.path("override/CvtOverridden.cpp"))
+        ws.ok(self, "lock", "--repin")
+        ws.ok(self, "configure", "--out", out, "--rewrite", "convert")
+        commands, _ = compile_commands(ws, out, [f"-I{os.path.join(SONARLIB, 'src', 'base', 'include')}"],
+                                       ["-Wno-narrowing"])
+        normcase = os.path.normcase
+        with mock.patch("os.path.normcase", side_effect=lambda p: normcase(p).lower()):
+            rewrite.run(Port(ws.port), out, ["convert"], commands, jobs=1)
+            check = rewrite.run(Port(ws.port), out, ["convert"], commands, jobs=1, check=True)
+        self.assertEqual(check.results["convert"].edits, {})
+        copy = os.path.join(out, "tree", ".port", "override", "CvtOverridden.cpp")
+        self.assertTrue(os.path.exists(copy))
+        unit = read(os.path.join(out, "tree", "src/main/convert.cpp")).decode()
+        self.assertIn(f'\n#include "{copy.replace(os.sep, "/")}"\n#line ', unit)
+        self.assertRegex(unit, r"^// sonar-rewrite [0-9a-f]+\n#include <sonar/legacy/runtime\.h>\n"
+                               r"#include <sonar/legacy/fp\.h>\n#line 1 ")
+        self.assertIn("    s16 narrow = sl_fp_fctiwz_i32(value);\n", read(copy).decode())
+
     def test_missing_object_and_bad_entry(self):
         ws, out, commands, _ = self.prepared("\n[rewrite.convert]\n")
         os.remove(os.path.join(ws.decomp, "build/GFXE01/obj/main/convert_c.o"))
@@ -3081,6 +3145,37 @@ class Puns(unittest.TestCase):
         for name in ("pun_none", "PunFloat", "PunHostColor", "PunPixel", "PunRgba", "pun_copy4(void *"):
             self.assertNotIn(name, result.stdout)
 
+    def test_host_order_member_in_non_uniform_union(self):
+        # A host_order struct member inside a union that also has non-uniform byte/halfword members: accesses to its
+        # fields keep the struct's whole-record span, so they align with a word of the same size while still
+        # conflicting with non-host-order byte members.
+        ws = fixture_workspace(self, PUNS, PUNS_SPLITS, PUNS_TABLE, PUNS_SYMBOLS)
+        puns_h = read(os.path.join(ws.origin, "include/game/puns.h")).decode()
+        puns_h = puns_h.replace(
+            "#endif",
+            "typedef union PunMixed {\n    u32 word;\n    u8 bytes[4];\n    PunRgba rgba;\n} PunMixed;\n\n"
+            "typedef union PunMixedPun {\n    u32 word;\n    u8 bytes[4];\n    PunRgba rgba;\n} PunMixedPun;\n\n#endif",
+        )
+        puns_cpp = read(os.path.join(ws.origin, "src/main/puns.cpp")).decode() + (
+            "\nu32 pun_mixed_ok(u32 word, u8 alpha)\n{\n"
+            "    PunMixed m;\n    m.word = word;\n    m.rgba.a = alpha;\n    return m.word;\n}\n"
+            "\nu8 pun_mixed_bad(u8 alpha)\n{\n"
+            "    PunMixedPun m;\n    m.rgba.a = alpha;\n    return m.bytes[0];\n}\n"
+        )
+        ws.commit("mixed union", files={"include/game/puns.h": puns_h, "src/main/puns.cpp": puns_cpp})
+        git(ws.decomp, "fetch", "-q", "origin")
+        git(ws.decomp, "checkout", "-q", "origin/main")
+        ws.ok(self, "lock", "--repin")
+        out = os.path.join(ws.root, "out")
+        ws.ok(self, "configure", "--out", out)
+        commands, _ = compile_commands(ws, out)
+        result = ws.fails(self, "puns failed", *self.check(ws, out, commands, []))
+        self.assertNotIn("pun_mixed_ok", result.stdout)
+        self.assertNotIn("PunMixed.", result.stdout)
+        self.assertIn("union in pun_mixed_bad(u8)", result.stdout)
+        self.assertIn("PunMixedPun.rgba.a u8 against bytes", result.stdout)
+        self.assertIn("PunMixedPun.bytes[0] u8 against rgba", result.stdout)
+
     def test_parameters_followed(self):
         ws, out, commands = self.prepared()
         result = ws.fails(self, "puns failed", *self.check(ws, out, commands, []))
@@ -3145,6 +3240,42 @@ class Puns(unittest.TestCase):
         ws.fails(self, "f cast t #2 is listed twice",
                  *self.check(ws, out, commands, [puns_entry("f", "cast", "t", [1, 2]),
                                                  puns_entry("f", "cast", "t", 2)]))
+
+    def test_external_member_typedef_resolved(self):
+        # Member typedefs inside external/stdlib classes (such as libc++'s std::vector<T>::value_type returned by
+        # data(), or libstdc++'s __alloc_traits::value_type from &v[0]) resolve to their canonical type so findings
+        # key identically across standard libraries; top-level external typedefs (like uint8_t) and port-local
+        # member typedefs keep their written names.
+        ws, out, commands = self.prepared()
+        ext_dir = os.path.join(ws.root, "ext_sys")
+        write(os.path.join(ext_dir, "ext_vec.h"),
+              "typedef unsigned char ext_u8;\n"
+              "template <class T> struct ExtVec { using value_type = T; value_type *data(); };\n")
+        seam_path = ws.path("seam/pun_seam.cpp")
+        write(seam_path, read(seam_path).decode() + (
+            '\n#include <ext_vec.h>\n'
+            'extern "C" void *memcpy(void *, const void *, __SIZE_TYPE__);\n'
+            'struct LocalVec { using value_type = u8; value_type *data(); };\n'
+            'void pun_seam_typedefs(ExtVec<ext_u8> &ev, const ext_u8 *eb, LocalVec &lv)\n'
+            '{\n'
+            '    PunHeader hdr;\n'
+            '    memcpy(&hdr, ev.data(), sizeof(hdr));\n'
+            '    memcpy(&hdr, eb, sizeof(hdr));\n'
+            '    memcpy(&hdr, lv.data(), sizeof(hdr));\n'
+            '}\n'
+        ))
+        entries = json.loads(read(commands).decode())
+        for entry in entries:
+            if entry["file"] == seam_path:
+                entry["arguments"] = entry["arguments"] + ["-isystem", ext_dir]
+        write(commands, json.dumps(entries, indent=2))
+        result = ws.fails(self, "puns failed", *self.check(ws, out, commands, puns_entries(PUNS_FOUND)))
+        self.assertIn("copy in pun_seam_typedefs(ExtVec<ext_u8> &, ext_u8 *, LocalVec &) (port no symbol): "
+                      "PunHeader from unsigned char by memcpy", result.stdout)
+        self.assertIn("copy in pun_seam_typedefs(ExtVec<ext_u8> &, ext_u8 *, LocalVec &) (port no symbol): "
+                      "PunHeader from ext_u8 by memcpy", result.stdout)
+        self.assertIn("copy in pun_seam_typedefs(ExtVec<ext_u8> &, ext_u8 *, LocalVec &) (port no symbol): "
+                      "PunHeader from value_type by memcpy", result.stdout)
 
     def test_skipped_without_commands(self):
         ws = workspace(self)

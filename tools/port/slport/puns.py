@@ -55,7 +55,7 @@ from . import locate
 from .decomp import Error, format_address
 
 NAME = "puns"
-VERSION = 2
+VERSION = 3
 # copies: the port's copy helpers, by name, whose first argument is the destination and second the source; host_order:
 # the types, by name, whose layout the port declares in the host's order; macros: the macros, by name, each with its
 # reason, whose text the port has made the host's, as fdlibm's __HI under __LITTLE_ENDIAN.
@@ -170,6 +170,8 @@ class Walk:
                           K.FUNCTION_TEMPLATE}
         self.records = {K.STRUCT_DECL, K.CLASS_DECL, K.UNION_DECL}
         self.templates = {K.CLASS_TEMPLATE, K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION}
+        self.typedefs = {k for k in (K.TYPEDEF_DECL, getattr(K, "TYPE_ALIAS_DECL", None)) if k is not None}
+        self.elaborated = getattr(T, "ELABORATED", None)
         self.casts = {K.CSTYLE_CAST_EXPR, K.CXX_STATIC_CAST_EXPR, K.CXX_REINTERPRET_CAST_EXPR,
                       K.CXX_FUNCTIONAL_CAST_EXPR, K.CXX_CONST_CAST_EXPR}
         _, _, self.named = locate._scopes(ci)
@@ -418,6 +420,18 @@ class Walk:
         return False
 
     def written(self, t):
+        """A type's spelling as the code wrote it, resolving member typedefs of external classes (such as libc++'s
+        std::vector<T>::value_type from data(), or libstdc++'s __alloc_traits::value_type from &v[0]) to their
+        canonical type so findings key identically across standard libraries."""
+        inner = t.get_named_type() if self.elaborated is not None and t.kind == self.elaborated else t
+        if inner.kind == self.T.TYPEDEF:
+            decl = inner.get_declaration()
+            if decl is not None and decl.kind in self.typedefs:
+                parent = decl.semantic_parent
+                if parent is not None and (parent.kind in self.records or parent.kind in self.templates):
+                    file, _ = self.ctx.file_location(decl.location)
+                    if file and self.ctx.classify(self.ctx.name(file))[0] == "other":
+                        t = t.get_canonical()
         return _clean(t.spelling)
 
     # the walk
@@ -1276,7 +1290,7 @@ class Walk:
         if not any(step[0] == "member" for step in steps):
             return
         steps.reverse()
-        contexts = []  # [key, label, member, path, offsets]
+        contexts = []  # [key, label, member, path, offsets, frozen]
         for step in steps:
             if step[0] == "base":
                 moved = self.base_offset(step[1], step[2])
@@ -1284,7 +1298,8 @@ class Walk:
                     contexts = []
                     continue
                 for context in contexts:
-                    context[4] = {offset + moved for offset in context[4]}
+                    if context[5] is None:
+                        context[4] = {offset + moved for offset in context[4]}
             elif step[0] == "member":
                 field, record = step[1], step[2]
                 chain = self.record_path(field, record)
@@ -1293,30 +1308,47 @@ class Walk:
                     continue
                 total = chain[-1][1]
                 name = field.spelling
+                ft = field.type.get_canonical()
+                field_opaque = ft.get_size() if self.opaque(ft) and ft.get_size() > 0 else None
                 for context in contexts:
-                    context[4] = {offset + total for offset in context[4]}
                     context[3] += "." + name
+                    if context[5] is None:
+                        context[4] = {offset + total for offset in context[4]}
+                        if field_opaque is not None:
+                            context[5] = field_opaque
                 for rec, offset, member in chain:
                     if rec.kind != K.UNION_DECL or member is None:
                         continue
                     union = self.union_of(rec)
                     if union is None:
                         continue
-                    contexts.append([union[0], union[1], self.member_name(member), name, {offset}])
+                    mt = member.type.get_canonical()
+                    if self.opaque(mt) and mt.get_size() > 0:
+                        contexts.append([union[0], union[1], self.member_name(member), name, {0}, mt.get_size()])
+                    else:
+                        contexts.append([union[0], union[1], self.member_name(member), name, {offset}, field_opaque])
             else:
                 if not contexts:
                     continue
                 array = step[2]
-                element = array.element_type.get_canonical().get_size() if array.kind == T.CONSTANTARRAY else -1
+                et = array.element_type.get_canonical() if array.kind == T.CONSTANTARRAY else None
+                element = et.get_size() if et is not None else -1
+                elem_opaque = element if et is not None and self.opaque(et) and element > 0 else None
                 value = self.integer(step[1])
                 for context in contexts:
                     if value is not None and element > 0:
-                        context[4] = {offset + value * element for offset in context[4]}
                         context[3] += f"[{value}]"
+                        if context[5] is None:
+                            context[4] = {offset + value * element for offset in context[4]}
+                            if elem_opaque is not None:
+                                context[5] = elem_opaque
                     elif element > 0 and array.element_count > 0:
-                        count = min(array.element_count, max(1, _WINDOW // element))
-                        context[4] = {offset + index * element for offset in context[4] for index in range(count)}
                         context[3] += "[]"
+                        if context[5] is None:
+                            count = min(array.element_count, max(1, _WINDOW // element))
+                            context[4] = {offset + index * element for offset in context[4] for index in range(count)}
+                            if elem_opaque is not None:
+                                context[5] = elem_opaque
                     else:
                         context[3] += "[]"
         if not contexts or self.exempt(top):
@@ -1324,10 +1356,13 @@ class Walk:
         final = top.type
         where = self.place(top)
         symmetric = top.hash in self.symmetric
-        for key, label, member, text, offsets in contexts:
+        for key, label, member, text, offsets, frozen in contexts:
             out = []
             for offset in sorted(offsets)[:_WINDOW]:
-                self.leaves(final, offset, offset, offset + max(1, final.get_canonical().get_size()), out)
+                if frozen is not None:
+                    out.append((offset, frozen))
+                else:
+                    self.leaves(final, offset, offset, offset + max(1, final.get_canonical().get_size()), out)
             if self.facts is not None and self.function is not None:
                 self.facts.append(("U", key, label, member, text, self.written(final), tuple(sorted(set(out))),
                                    where, self.function, symmetric))
